@@ -296,6 +296,9 @@ class OpenixHub:
             on_device_update=self._on_device_update,
             on_pairing_device_connected=self._on_pairing_device_connected,
             on_power_outage_boot=self._on_power_outage_boot,
+            # A purifier the broker does not know yet may only join while the pairing window
+            # is open; a removed purifier cannot silently re-add itself with its old certificate.
+            allow_new_device=lambda: self.pairing_active,
         )
         self.auth_server = OpenixAuthServer(
             self.cert_store,
