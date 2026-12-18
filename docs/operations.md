@@ -73,6 +73,7 @@ If you self-host your own zero-AWS relay (default public relay: `https://openix.
 
 ### Docker Option (`relay/Dockerfile`)
 - Alternative Python `aiohttp` service (`relay/server.py`) if you prefer running behind your own TLS reverse proxy.
+- **Client address for rate limiting:** the socket peer, unless the peer is listed in `OPENIX_TRUSTED_PROXIES` (comma-separated IPs and CIDR networks, default `127.0.0.1,::1`); then the rightmost `X-Forwarded-For` hop that is not itself a trusted proxy. A single-value header such as `CF-Connecting-IP` is used only if you name it in `OPENIX_CLIENT_IP_HEADER` (default empty) and the peer is trusted; set it only when the proxy in front is Cloudflare, since other proxies pass a client-set copy through. Any header value that is not an IP address falls back to the socket peer. The shipped `docker-compose.yml` trusts the Docker bridge range (`172.16.0.0/12`) because connections through its loopback-published port arrive from the bridge gateway, not `127.0.0.1`; your reverse proxy must append `X-Forwarded-For`.
 
 ---
 

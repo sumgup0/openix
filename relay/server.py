@@ -25,6 +25,7 @@ import logging
 import os
 import time
 from collections import defaultdict, deque
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -92,6 +93,43 @@ def _env_count(name: str, default: int) -> int:
     if value < 0:
         raise ValueError(f"{name} must be a non-negative integer (got {raw!r})")
     return value
+
+
+def _parse_ip(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """Parse an address; IPv4-mapped IPv6 (dual-stack sockets) is returned as the IPv4 address."""
+    try:
+        addr = ipaddress.ip_address(text.strip())
+    except ValueError:
+        return None
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        return addr.ipv4_mapped
+    return addr
+
+
+def _parse_trusted_proxies(raw: str) -> set[str]:
+    """Validate OPENIX_TRUSTED_PROXIES (IPs and CIDR networks) at startup, failing closed."""
+    entries = {p.strip() for p in raw.split(",") if p.strip()}
+    for entry in entries:
+        try:
+            ipaddress.ip_network(entry, strict=False)
+        except ValueError as err:
+            raise ValueError(
+                f"OPENIX_TRUSTED_PROXIES entry {entry!r} is not an IP address or CIDR network"
+            ) from err
+    return entries
+
+
+def _is_trusted(text: str, trusted_proxies: Collection[str]) -> bool:
+    addr = _parse_ip(text)
+    if addr is None:
+        return False
+    for entry in trusted_proxies:
+        try:
+            if addr in ipaddress.ip_network(entry, strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
 
 
 def _rate_key(ip: str) -> str:
@@ -257,11 +295,13 @@ class RelayState:
             max_events=_env_count("OPENIX_RATE_GLOBAL_DAY", DEFAULT_RATE_GLOBAL_DAY),
             window_s=DAY_S,
         )
-        self.trusted_proxies = {
-            p.strip()
-            for p in os.environ.get("OPENIX_TRUSTED_PROXIES", "127.0.0.1,::1").split(",")
-            if p.strip()
-        }
+        # Peers (IPs or CIDR networks) allowed to say who the real client is.
+        self.trusted_proxies = _parse_trusted_proxies(
+            os.environ.get("OPENIX_TRUSTED_PROXIES", "127.0.0.1,::1")
+        )
+        # A single-value client-IP header (e.g. CF-Connecting-IP) is only believed when the
+        # operator names it here: a proxy that is not Cloudflare passes a client-set copy through.
+        self.client_ip_header = os.environ.get("OPENIX_CLIENT_IP_HEADER", "").strip()
         self._acct_lock = asyncio.Lock()
         self._session: aiohttp.ClientSession | None = None
         self._account_key: Any = None
@@ -352,18 +392,29 @@ class RelayState:
         }
 
 
-def _client_ip(request: web.Request, trusted_proxies: set[str]) -> str:
+def _client_ip(
+    request: web.Request, trusted_proxies: Collection[str], client_ip_header: str = ""
+) -> str:
+    """The address to rate-limit: the socket peer, unless a trusted proxy vouches for another.
+
+    Anything a header yields must parse as an IP; otherwise the socket peer is used, so a
+    caller cannot pick an arbitrary bucket name.
+    """
     remote = request.remote or "unknown"
-    if remote in trusted_proxies:
-        cf_ip = request.headers.get("CF-Connecting-IP")
-        if cf_ip and cf_ip.strip():
-            return cf_ip.strip()
-        # X-Forwarded-For is client-appendable: the leftmost entry is whatever the caller
-        # claimed. Trust only the rightmost hop that is not one of our own proxies.
-        hops = [h.strip() for h in request.headers.get("X-Forwarded-For", "").split(",")]
-        for hop in reversed([h for h in hops if h]):
-            if hop not in trusted_proxies:
-                return hop
+    if not _is_trusted(remote, trusted_proxies):
+        return remote
+    if client_ip_header:
+        value = request.headers.get(client_ip_header, "").strip()
+        if value:
+            addr = _parse_ip(value)
+            return str(addr) if addr is not None else remote
+    # X-Forwarded-For is client-appendable: the leftmost entry is whatever the caller
+    # claimed. Trust only the rightmost hop that is not one of our own proxies.
+    hops = [h.strip() for h in request.headers.get("X-Forwarded-For", "").split(",")]
+    for hop in reversed([h for h in hops if h]):
+        if not _is_trusted(hop, trusted_proxies):
+            addr = _parse_ip(hop)
+            return str(addr) if addr is not None else remote
     return remote
 
 
@@ -400,7 +451,7 @@ def create_app(state: RelayState | None = None) -> web.Application:
         if not relay.directory_url:
             return web.json_response({"error": "Relay ACME backend not configured"}, status=503)
 
-        ip = _client_ip(request, relay.trusted_proxies)
+        ip = _client_ip(request, relay.trusted_proxies, relay.client_ip_header)
         # Charged before verification on purpose: it bounds signature/CSR work per caller.
         if not relay.ip_limiter.allow(_rate_key(ip)):
             return web.json_response({"error": "Rate limit exceeded for IP"}, status=429)

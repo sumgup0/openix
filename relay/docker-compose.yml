@@ -3,6 +3,9 @@ services:
     build: .
     container_name: openix-cert-relay
     restart: unless-stopped
+    # Published on the host's loopback only: a reverse proxy on the same host terminates TLS
+    # and forwards to 127.0.0.1:8088. It must append the caller to X-Forwarded-For (nginx:
+    # proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for; Caddy does it by default).
     ports:
       - "127.0.0.1:8088:8080"
     environment:
@@ -14,6 +17,14 @@ services:
       OPENIX_RATE_PER_IP_DAY: "25"
       # Certificates the whole relay may request from the ACME account per day (0 pauses issuance).
       OPENIX_RATE_GLOBAL_DAY: "500"
+      # Connections through the published port reach the container from the Docker bridge
+      # gateway (an address in 172.16.0.0/12 on a default install), not from 127.0.0.1, so that
+      # is the proxy to trust. Narrow it to your compose network's subnet if you know it
+      # (docker network inspect), so other containers on the host cannot vouch for clients.
+      OPENIX_TRUSTED_PROXIES: "172.16.0.0/12"
+      # Leave empty unless the proxy in front is Cloudflare (e.g. cloudflared) and always
+      # overwrites this header; any other proxy passes a client-set copy straight through.
+      OPENIX_CLIENT_IP_HEADER: ""
     volumes:
       - ./data:/data
     read_only: true
