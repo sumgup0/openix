@@ -298,12 +298,6 @@ class SlidingWindowLimiter:
         t = time.monotonic() if now is None else now
         return len(self._live(key, t))
 
-    def refund(self, key: str) -> None:
-        """Take back the most recent event for key (an attempt that did not consume anything)."""
-        q = self._buckets.get(key)
-        if q:
-            q.pop()
-
     @property
     def max_events(self) -> int:
         return self._max
@@ -547,9 +541,10 @@ def create_app(state: RelayState | None = None) -> web.Application:
         # The install and global buckets are only charged once the signature has proven the
         # caller owns the key (so nobody can burn another installation's bucket), and only when
         # every limit has room (so a request refused here spends nothing). No await separates
-        # the checks from the charges, so concurrent requests cannot interleave between them;
-        # charging before issuing (and refunding on failure below) keeps in-flight requests from
-        # overshooting the limits, while an upstream failure still spends nothing.
+        # the checks from the charges, so concurrent requests cannot interleave between them.
+        # Allowances are reserved BEFORE ACME is called and never refunded: in-flight requests
+        # cannot overshoot the caps and a failing upstream cannot be hammered for free (an
+        # upstream outage costs each installation at most its per-install daily count).
         if not relay.install_limiter.has_capacity(install_id):
             return web.json_response(
                 {"error": "Daily issuance limit reached for this installation"},
@@ -563,11 +558,10 @@ def create_app(state: RelayState | None = None) -> web.Application:
             )
         relay.install_limiter.allow(install_id)
         relay.global_limiter.allow("all")
+        ceiling_warnings.after_charge(relay.global_limiter.count("all"), relay.global_limiter.max_events)
 
-        issued = False
         try:
             result = await relay.issue(hostname, csr_der)
-            issued = True
         except AcmeError as err:
             _LOGGER.warning("Issuance failed for %s: %s", hostname, err)
             return web.json_response({"error": str(err)}, status=502)
@@ -577,13 +571,7 @@ def create_app(state: RelayState | None = None) -> web.Application:
         except Exception as err:  # noqa: BLE001
             _LOGGER.exception("Unexpected issuance error for %s", hostname)
             return web.json_response({"error": "Internal issuance error"}, status=500)
-        finally:
-            if not issued:
-                # Upstream outages and failed orders must not eat the day's budget.
-                relay.install_limiter.refund(install_id)
-                relay.global_limiter.refund("all")
 
-        ceiling_warnings.after_charge(relay.global_limiter.count("all"), relay.global_limiter.max_events)
         _LOGGER.info("Issued Amazon Root CA 1 cert for %s (expires %s)", hostname, result["not_after"])
         return web.json_response(result, status=200)
 

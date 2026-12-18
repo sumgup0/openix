@@ -741,8 +741,9 @@ function memoryCounters() {
 /**
  * KV counters that degrade instead of failing: on the first KV error (exception, exhausted
  * write quota) the rest of the request uses the in-isolate counters and one error is logged.
- * The in-isolate fallback skips the "ip" scope, because that bucket was already enforced in
- * memory before verification and must not count this request twice.
+ * The fallback still enforces the per-install and global caps, per isolate. It skips the "ip"
+ * scope, because that bucket was already enforced in memory before verification and must not
+ * count this request twice.
  */
 function resilientKvCounters(kv) {
   const primary = kvCounters(kv);
@@ -902,18 +903,15 @@ export default {
         return jsonResp({ error: err.message }, err instanceof PayloadTooLarge ? 413 : 400);
       }
 
-      // Only verified requests touch the shared (KV) counters. The per-IP KV bucket is the
-      // cross-isolate version of the throttle above and is charged now; the install and global
-      // buckets are checked now but charged only after a successful issuance, so a forged
-      // request cannot burn another installation's allowance, and an upstream outage or failed
-      // order does not eat the day's budget. Check-then-charge-later means requests in flight
-      // at the same moment can each pass the check, so the limits can overshoot slightly.
+      // Only verified requests touch the shared (KV) counters, so a forged request cannot
+      // burn another installation's allowance or the KV write quota. Capacity is checked first
+      // and a refused request reserves nothing; then every allowance is reserved BEFORE ACME is
+      // called and never refunded, so neither concurrent requests nor a failing upstream can
+      // push issuance past the caps (an upstream outage costs each installation at most its
+      // per-install daily count). KV counters are read-then-write, so they stay approximate.
       const shared = env.OPENIX_RATE_KV ? resilientKvCounters(env.OPENIX_RATE_KV) : memory;
-      if (env.OPENIX_RATE_KV) {
-        if ((await shared.count("ip", ipKey)) >= limits.perIp) {
-          return jsonResp({ error: "Rate limit exceeded for IP" }, 429);
-        }
-        await shared.add("ip", ipKey);
+      if (env.OPENIX_RATE_KV && (await shared.count("ip", ipKey)) >= limits.perIp) {
+        return jsonResp({ error: "Rate limit exceeded for IP" }, 429);
       }
       if ((await shared.count("install", verified.installId)) >= limits.perInstall) {
         return jsonResp({ error: "Daily issuance limit reached for this installation" }, 429);
@@ -929,13 +927,7 @@ export default {
         }
         return jsonResp({ error: "Relay is busy; try again later" }, 429);
       }
-
-      let issued;
-      try {
-        issued = await issueViaAcme(env, verified.hostname, verified.csrDer);
-      } catch (err) {
-        return jsonResp({ error: err.message }, 502);
-      }
+      if (env.OPENIX_RATE_KV) await shared.add("ip", ipKey);
       await shared.add("install", verified.installId);
       await shared.add("global", "all");
       if (globalUsed + 1 >= limits.global * CEILING_WARN_FRACTION && ceilingWarned.near !== day) {
@@ -943,6 +935,13 @@ export default {
         console.warn(
           `[openix-relay] global daily issuance at ${globalUsed + 1}/${limits.global} (80% or more of OPENIX_RATE_GLOBAL_DAY)`
         );
+      }
+
+      let issued;
+      try {
+        issued = await issueViaAcme(env, verified.hostname, verified.csrDer);
+      } catch (err) {
+        return jsonResp({ error: err.message }, 502);
       }
       return jsonResp(issued, 200);
     }

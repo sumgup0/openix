@@ -397,15 +397,30 @@ for (const broken of ["get", "put"]) {
   assert.equal(kv.store.size, 0, [...kv.store.keys()].join(","));
 }
 
-// 22. A failed upstream issuance spends neither the installation's nor the global allowance
+// 22. Allowances are reserved before ACME is called and never refunded, so a failing upstream
+//     cannot be hammered for free; a refused (429) request reserves nothing
 await withFetch(acmeDown, async () => {
   const kv = new FakeKv();
-  const env = { ...ISSUE_ENV, OPENIX_RATE_KV: kv, OPENIX_RATE_GLOBAL_DAY: "1", OPENIX_RATE_PER_INSTALL_DAY: "1" };
-  for (let i = 0; i < 2; i++) {
-    const res = await worker.fetch(issueRequest(fixtures.good, `203.0.113.12${i}`), env);
-    assert.equal(res.status, 502, `attempt ${i + 1} still reaches ACME`);
-  }
-  assert.equal(kv.store.get(`rate:global:${today}:all`), undefined);
+  const env = { ...ISSUE_ENV, OPENIX_RATE_KV: kv, OPENIX_RATE_GLOBAL_DAY: "5", OPENIX_RATE_PER_INSTALL_DAY: "1" };
+  const first = await worker.fetch(issueRequest(fixtures.good, "203.0.113.120"), env);
+  assert.equal(first.status, 502);
+  const retry = await worker.fetch(issueRequest(fixtures.good, "203.0.113.121"), env);
+  assert.equal(retry.status, 429, "the failed attempt used the installation's allowance");
+  assert.equal(kv.store.get(`rate:global:${today}:all`), "1", "the refused retry reserved nothing");
+  assert.equal(kv.store.get(`rate:ip:${today}:203.0.113.121`), undefined);
+});
+
+// 23. During a KV outage the in-isolate fallback still enforces the global cap
+await withFetch(acmeDown, async () => {
+  const kv = new FakeKv();
+  kv.get = async () => {
+    throw new Error("KV down");
+  };
+  const env = { ...ISSUE_ENV, OPENIX_RATE_KV: kv, OPENIX_RATE_GLOBAL_DAY: "0" };
+  await capture("error", async () => {
+    const res = await worker.fetch(issueRequest(fixtures.good2, "203.0.113.130"), env);
+    assert.equal(res.status, 429);
+  });
 });
 
 // 16. Rate keys: /64 grouping, IPv4-mapped unwrapping, and one shared bucket for junk
@@ -477,4 +492,4 @@ await assert.rejects(
   /SAN must contain only|must match/
 );
 
-console.log("[OK] All 22 Cloudflare Worker relay crypto, CSR, body-cap, ACME timeout, rate-limit and install-id tests passed!");
+console.log("[OK] All 23 Cloudflare Worker relay crypto, CSR, body-cap, ACME timeout, rate-limit and install-id tests passed!");
