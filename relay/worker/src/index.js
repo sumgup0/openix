@@ -45,14 +45,12 @@ const DAY_MS = 86400_000;
 // issuance quota one bad day can burn. 500/day is 100x the per-install limit and covers ~15,000
 // installations renewing monthly; operators should keep it below their ACM account quota.
 const DEFAULT_RATE_GLOBAL_DAY = 500;
-// KV counters are day-bucketed; keep each key a little past its day so it then expires by itself.
-const KV_TTL_S = 2 * 86400;
 // Every client address that cannot be parsed shares one bucket, so junk cannot mint new buckets.
 const UNPARSABLE_IP_KEY = "unparsable";
 
-// In-isolate sliding-window fallback, used when no OPENIX_RATE_KV binding is configured. Each
-// isolate has its own copy, so these limits are per isolate, not global (pair them with
-// Cloudflare Rate Limiting Rules in the dashboard, or bind KV).
+// In-isolate sliding-window fallback, used when no OPENIX_RATE_DO binding is configured. Each
+// isolate has its own copy, so these limits are per isolate and approximate, not global (pair
+// them with Cloudflare Rate Limiting Rules in the dashboard, or bind the Durable Object).
 const memoryBuckets = { ip: new Map(), install: new Map(), global: new Map() };
 // UTC day of the last near-ceiling / ceiling-hit warning, so each is logged once per day per
 // isolate (best effort: every isolate keeps its own copy).
@@ -613,7 +611,7 @@ export async function issueViaAcme(env, hostname, csrDer, rawFetch = fetch) {
 }
 
 // ---------------------------------------------------------------------------
-// Rate Limiting (in-isolate or Workers KV) & HTTP Router
+// Rate Limiting (in-isolate or Durable Object) & HTTP Router
 // ---------------------------------------------------------------------------
 
 class ConfigError extends Error {}
@@ -750,53 +748,103 @@ function memoryCounters() {
   };
 }
 
+const RATE_SCOPES = ["ip", "install", "global"];
+
 /**
- * KV counters that degrade instead of failing: on the first KV error (exception, exhausted
- * write quota) the rest of the request uses the in-isolate counters and one error is logged.
- * The fallback still enforces the per-install and global caps, per isolate. It skips the "ip"
- * scope, because that bucket was already enforced in memory before verification and must not
- * count this request twice.
+ * Durable Object holding the shared daily counters: the Worker binds one instance
+ * (idFromName("global")) as OPENIX_RATE_DO, so the per-IP, per-install and global limits are
+ * exact across every isolate and location. It is a plain class (no "cloudflare:workers" import)
+ * so this file stays zero-dependency and loadable by node for the tests.
  */
-function resilientKvCounters(kv) {
-  const primary = kvCounters(kv);
-  const fallback = memoryCounters();
-  let failed = false;
-  const call = async (op, scope, key) => {
-    if (!failed) {
-      try {
-        return await primary[op](scope, key);
-      } catch (err) {
-        failed = true;
-        console.error(
-          `[openix-relay] KV rate counters unavailable, using in-isolate counters for this request: ${err?.message ?? err}`
-        );
-      }
+export class OpenixRateCounter {
+  constructor(state, env) {
+    this.state = state;
+    this.env = env;
+  }
+
+  /**
+   * POST { ipKey, installId, limits: { perIp, perInstall, global } } -> reserve one allowance in
+   * every scope, or refuse with the first scope (ip, install, global) at its limit and write
+   * nothing. Counters are fixed UTC days; no refunds (reserve before ACME, never refund).
+   */
+  async fetch(request) {
+    let ipKey;
+    let installId;
+    let limits;
+    try {
+      ({ ipKey, installId, limits } = await request.json());
+    } catch {
+      return jsonResp({ error: "Invalid reserve request" }, 400);
     }
-    if (scope === "ip") return op === "count" ? 0 : undefined;
-    return fallback[op](scope, key);
-  };
-  return { count: (scope, key) => call("count", scope, key), add: (scope, key) => call("add", scope, key) };
+    const isCount = (n) => Number.isSafeInteger(n) && n >= 0;
+    if (
+      typeof ipKey !== "string" ||
+      typeof installId !== "string" ||
+      !limits ||
+      ![limits.perIp, limits.perInstall, limits.global].every(isCount)
+    ) {
+      return jsonResp({ error: "Invalid reserve request" }, 400);
+    }
+
+    // WHY this is atomic: from the first storage read below to the final put there is no await on
+    // anything but this.state.storage. A Durable Object's input gate holds back every other event
+    // (including concurrent reserve calls) while a storage operation is in flight, and its output
+    // gate holds the response until the writes are durable, so this read-check-increment cannot
+    // interleave with another one. Adding any other await (fetch, timers) inside this section
+    // would open the gate and break the guarantee.
+    const storage = this.state.storage;
+    const day = Math.floor(Date.now() / DAY_MS);
+    if ((await storage.get("day")) !== day) {
+      await storage.deleteAll();
+      await storage.put("day", day);
+    }
+    const keys = { ip: `ip:${ipKey}`, install: `install:${installId}`, global: "global" };
+    const caps = { ip: limits.perIp, install: limits.perInstall, global: limits.global };
+    const stored = await storage.get(RATE_SCOPES.map((scope) => keys[scope]));
+    const used = {};
+    for (const scope of RATE_SCOPES) {
+      const n = stored.get(keys[scope]);
+      used[scope] = Number.isSafeInteger(n) && n > 0 ? n : 0;
+    }
+    for (const scope of RATE_SCOPES) {
+      if (used[scope] >= caps[scope]) return jsonResp({ ok: false, scope });
+    }
+    await storage.put({
+      [keys.ip]: used.ip + 1,
+      [keys.install]: used.install + 1,
+      [keys.global]: used.global + 1,
+    });
+    return jsonResp({ ok: true, globalUsed: used.global + 1 });
+  }
 }
 
 /**
- * Fixed UTC-day counters in Workers KV, shared by every isolate. KV is eventually consistent
- * and has no atomic increment, so concurrent or cross-location requests can each read the same
- * value: the limits are approximate (they can overshoot a little), never exact.
+ * Reserve one allowance in the OPENIX_RATE_DO counter. Throws on any transport error, non-OK
+ * status or malformed reply, so the caller can fail closed.
  */
-function kvCounters(kv) {
-  const day = Math.floor(Date.now() / DAY_MS);
-  const name = (scope, key) => `rate:${scope}:${day}:${key}`;
-  const count = async (scope, key) => {
-    const n = Number.parseInt((await kv.get(name(scope, key))) ?? "0", 10);
-    return Number.isFinite(n) && n > 0 ? n : 0;
-  };
-  return {
-    count,
-    async add(scope, key) {
-      const n = await count(scope, key);
-      await kv.put(name(scope, key), String(n + 1), { expirationTtl: KV_TTL_S });
-    },
-  };
+async function reserveInDurableObject(namespace, ipKey, installId, limits) {
+  const stub = namespace.get(namespace.idFromName("global"));
+  const res = await stub.fetch("https://openix-rate-counter/reserve", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ipKey, installId, limits }),
+  });
+  if (!res.ok) throw new Error(`rate counter returned HTTP ${res.status}`);
+  const result = await res.json();
+  if (result?.ok === true && Number.isSafeInteger(result.globalUsed)) return result;
+  if (result?.ok === false && RATE_SCOPES.includes(result.scope)) return result;
+  throw new Error(`rate counter returned a malformed reply: ${JSON.stringify(result)}`);
+}
+
+/** The generic global-ceiling refusal, warning the operator once per UTC day (per isolate). */
+function globalCeilingResp(limits, day) {
+  if (ceilingWarned.hit !== day) {
+    ceilingWarned.hit = day;
+    console.warn(
+      `[openix-relay] global daily issuance ceiling reached (${limits.global}); refusing new certificates until it frees up`
+    );
+  }
+  return jsonResp({ error: "Relay is busy; try again later" }, 429);
 }
 
 /** 16 hex characters that let the operator find a failure in the logs. */
@@ -920,8 +968,8 @@ export default {
       const memory = memoryCounters();
 
       // Pre-verification throttle: in-isolate memory only. It exists to shed junk cheaply and
-      // bounds the signature/CSR work per caller; it never writes to KV, so unauthenticated
-      // requests cannot burn the KV daily write quota or hammer one hot key.
+      // bounds the signature/CSR work per caller; it never touches the Durable Object, so
+      // unauthenticated requests cannot load the shared counter or hammer one hot key.
       // CF-Connecting-IP is set by Cloudflare's edge and cannot be supplied by the caller.
       const ipKey = rateKeyForIp(request.headers.get("CF-Connecting-IP") || "");
       if ((await memory.count("ip", ipKey)) >= limits.perIp) {
@@ -937,37 +985,48 @@ export default {
         return jsonResp({ error: err.message }, err instanceof PayloadTooLarge ? 413 : 400);
       }
 
-      // Only verified requests touch the shared (KV) counters, so a forged request cannot
-      // burn another installation's allowance or the KV write quota. Capacity is checked first
-      // and a refused request reserves nothing; then every allowance is reserved BEFORE ACME is
-      // called and never refunded, so neither concurrent requests nor a failing upstream can
-      // push issuance past the caps (an upstream outage costs each installation at most its
-      // per-install daily count). KV counters are read-then-write, so they stay approximate.
-      const shared = env.OPENIX_RATE_KV ? resilientKvCounters(env.OPENIX_RATE_KV) : memory;
-      if (env.OPENIX_RATE_KV && (await shared.count("ip", ipKey)) >= limits.perIp) {
-        return jsonResp({ error: "Rate limit exceeded for IP" }, 429);
-      }
-      if ((await shared.count("install", verified.installId)) >= limits.perInstall) {
-        return jsonResp({ error: "Daily issuance limit reached for this installation" }, 429);
-      }
+      // Only verified requests touch the shared counters, so a forged request cannot burn
+      // another installation's allowance. A refused request reserves nothing; otherwise every
+      // allowance is reserved BEFORE ACME is called and never refunded, so neither concurrent
+      // requests nor a failing upstream can push issuance past the caps (an upstream outage
+      // costs each installation at most its per-install daily count).
       const day = Math.floor(Date.now() / DAY_MS);
-      const globalUsed = await shared.count("global", "all");
-      if (globalUsed >= limits.global) {
-        if (ceilingWarned.hit !== day) {
-          ceilingWarned.hit = day;
-          console.warn(
-            `[openix-relay] global daily issuance ceiling reached (${limits.global}); refusing new certificates until it frees up`
-          );
+      let globalUsedAfter;
+      if (env.OPENIX_RATE_DO) {
+        // Exact and shared: one atomic reserve in the Durable Object. The in-memory per-IP
+        // gate above stays a cheap pre-filter; the object holds the authoritative daily count.
+        // Any failure fails closed: falling back to per-isolate memory would silently remove
+        // the hard global ceiling.
+        let result;
+        try {
+          result = await reserveInDurableObject(env.OPENIX_RATE_DO, ipKey, verified.installId, limits);
+        } catch (err) {
+          console.error(`[openix-relay] rate counter Durable Object unavailable, refusing issuance: ${err?.message ?? err}`);
+          return jsonResp({ error: "Relay is busy; try again later" }, 503);
         }
-        return jsonResp({ error: "Relay is busy; try again later" }, 429);
+        if (!result.ok) {
+          if (result.scope === "ip") return jsonResp({ error: "Rate limit exceeded for IP" }, 429);
+          if (result.scope === "install") {
+            return jsonResp({ error: "Daily issuance limit reached for this installation" }, 429);
+          }
+          return globalCeilingResp(limits, day);
+        }
+        globalUsedAfter = result.globalUsed;
+      } else {
+        // Approximate: per-isolate memory counters (the per-IP count was already taken above).
+        if ((await memory.count("install", verified.installId)) >= limits.perInstall) {
+          return jsonResp({ error: "Daily issuance limit reached for this installation" }, 429);
+        }
+        const globalUsed = await memory.count("global", "all");
+        if (globalUsed >= limits.global) return globalCeilingResp(limits, day);
+        await memory.add("install", verified.installId);
+        await memory.add("global", "all");
+        globalUsedAfter = globalUsed + 1;
       }
-      if (env.OPENIX_RATE_KV) await shared.add("ip", ipKey);
-      await shared.add("install", verified.installId);
-      await shared.add("global", "all");
-      if (globalUsed + 1 >= limits.global * CEILING_WARN_FRACTION && ceilingWarned.near !== day) {
+      if (globalUsedAfter >= limits.global * CEILING_WARN_FRACTION && ceilingWarned.near !== day) {
         ceilingWarned.near = day;
         console.warn(
-          `[openix-relay] global daily issuance at ${globalUsed + 1}/${limits.global} (80% or more of OPENIX_RATE_GLOBAL_DAY)`
+          `[openix-relay] global daily issuance at ${globalUsedAfter}/${limits.global} (80% or more of OPENIX_RATE_GLOBAL_DAY)`
         );
       }
 
