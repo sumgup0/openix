@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import worker, {
+  OpenixRateCounter,
   deriveHostname,
   issueViaAcme,
   rateKeyForIp,
@@ -59,6 +60,11 @@ id_key2 = ed25519.Ed25519PrivateKey.generate()
 raw_pub2 = id_key2.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
 host2 = f"u-{hashlib.sha256(raw_pub2).hexdigest()[:12]}.ox.15ch.uk"
 
+def make_install():
+    key = ed25519.Ed25519PrivateKey.generate()
+    raw = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    return make_signed(f"u-{hashlib.sha256(raw).hexdigest()[:12]}.ox.15ch.uk", 2048, key)
+
 # A stand-in chain whose leaf names "Amazon Root CA 1" / "Amazon" as issuer, which is what the
 # Worker's chain check accepts, so the fake ACME server below can complete an issuance.
 root_key = ec.generate_private_key(ec.SECP256R1())
@@ -84,6 +90,8 @@ print(json.dumps({
     "wrong_host": make_signed("evil.ox.15ch.uk", 2048),
     "wrong_bits": make_signed(host, 3072),
     "good2": make_signed(host2, 2048, id_key2),
+    # Distinct installations for the concurrent-burst tests.
+    "many": [make_install() for _ in range(10)],
     "acme_key_pem": ec.generate_private_key(ec.SECP256R1()).private_bytes(
         serialization.Encoding.PEM,
         serialization.PrivateFormat.PKCS8,
@@ -205,7 +213,7 @@ await assert.rejects(
 }
 
 // ---------------------------------------------------------------------------
-// Rate limiting (R1): IPv6 /64 buckets, global daily ceiling, shared KV counters
+// Rate limiting (R1): IPv6 /64 buckets, global daily ceiling, shared Durable Object counters
 // ---------------------------------------------------------------------------
 
 const ISSUE_ENV = {
@@ -237,18 +245,72 @@ const acmeDown = async () => {
   throw new Error("stub upstream down");
 };
 
-/** In-memory stand-in for a Workers KV namespace binding (get / put with expirationTtl). */
-class FakeKv {
+/** Resolve after ms milliseconds (stands in for a network or storage round trip). */
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * In-memory stand-in for Durable Object storage (async get / put / deleteAll over a Map, each
+ * with a little latency). get and put take a key or a list / object of keys, like the real API.
+ * `writes` counts every put and deleteAll so a test can assert that nothing was written.
+ */
+class FakeStorage {
   constructor() {
-    this.store = new Map();
-    this.ttls = new Map();
+    this.map = new Map();
+    this.writes = 0;
   }
   async get(key) {
-    return this.store.has(key) ? this.store.get(key) : null;
+    await sleep(2);
+    if (Array.isArray(key)) return new Map(key.filter((k) => this.map.has(k)).map((k) => [k, this.map.get(k)]));
+    return this.map.get(key);
   }
-  async put(key, value, options = {}) {
-    this.store.set(key, String(value));
-    this.ttls.set(key, options.expirationTtl);
+  async put(key, value) {
+    await sleep(2);
+    this.writes++;
+    const entries = typeof key === "object" ? Object.entries(key) : [[key, value]];
+    for (const [k, v] of entries) this.map.set(k, structuredClone(v));
+  }
+  async deleteAll() {
+    await sleep(2);
+    this.writes++;
+    this.map.clear();
+  }
+}
+
+/**
+ * Stand-in for a Durable Object namespace binding: idFromName -> id, get(id) -> stub whose fetch
+ * reaches the one OpenixRateCounter instance for that id. Calls to one object run one at a time
+ * (a promise queue per object), which is what the input gate guarantees for an object that only
+ * awaits storage. `fail` makes the stub throw (or, as a number, answer with that HTTP status).
+ */
+class FakeDurableObjectNamespace {
+  constructor() {
+    this.objects = new Map();
+    this.calls = 0;
+    this.fail = null;
+  }
+  idFromName(name) {
+    return { name };
+  }
+  object(name = "global") {
+    if (!this.objects.has(name)) {
+      const state = { storage: new FakeStorage() };
+      this.objects.set(name, { instance: new OpenixRateCounter(state, {}), state, queue: Promise.resolve() });
+    }
+    return this.objects.get(name);
+  }
+  get(id) {
+    return {
+      fetch: async (url, init) => {
+        this.calls++;
+        await sleep(5);
+        if (this.fail instanceof Error) throw this.fail;
+        if (typeof this.fail === "number") return new Response("{}", { status: this.fail });
+        const obj = this.object(id.name);
+        const run = obj.queue.then(() => obj.instance.fetch(new Request(url, init)));
+        obj.queue = run.catch(() => {});
+        return run;
+      },
+    };
   }
 }
 
@@ -333,94 +395,176 @@ await withFetch(acmeOk(), async () => {
   assert.equal(warnings.filter((w) => /ceiling reached/.test(w)).length, 1, warnings.join("\n"));
 });
 
-// 13. With a KV binding the counters live in KV: a counter another isolate wrote is honoured
+// 13. With the Durable Object bound the counters live in it: a counter another isolate wrote is
+//     honoured
 await withFetch(acmeDown, async () => {
-  const kv = new FakeKv();
-  kv.store.set(`rate:ip:${today}:203.0.113.50`, "1");
-  const env = { ...ISSUE_ENV, OPENIX_RATE_KV: kv, OPENIX_RATE_PER_IP_DAY: "1" };
+  const ns = new FakeDurableObjectNamespace();
+  const storage = ns.object().state.storage;
+  storage.map.set("day", today);
+  storage.map.set("ip:203.0.113.50", 1);
+  const env = { ...ISSUE_ENV, OPENIX_RATE_DO: ns, OPENIX_RATE_PER_IP_DAY: "1" };
   const res = await worker.fetch(issueRequest(fixtures.good, "203.0.113.50"), env);
-  assert.equal(res.status, 429, "an IP counter already at the limit in KV must block");
+  assert.equal(res.status, 429, "an IP counter already at the limit in the object must block");
+  assert.equal((await res.json()).error, "Rate limit exceeded for IP");
 });
 
-// 14. KV global ceiling: rejected requests do not spend it, and keys expire on their own
+// 14. Durable Object global ceiling: rejected requests do not spend it
 await withFetch(acmeOk(), async () => {
-  const kv = new FakeKv();
-  const env = { ...ISSUE_ENV, OPENIX_RATE_KV: kv, OPENIX_RATE_GLOBAL_DAY: "1" };
+  const ns = new FakeDurableObjectNamespace();
+  const env = { ...ISSUE_ENV, OPENIX_RATE_DO: ns, OPENIX_RATE_GLOBAL_DAY: "1" };
   const rejected = await worker.fetch(issueRequest(badSig, "203.0.113.60"), env);
   assert.equal(rejected.status, 400);
   const a = await worker.fetch(issueRequest(fixtures.good, "203.0.113.61"), env);
   assert.equal(a.status, 200, "an invalid request must not consume the global ceiling");
   const b = await worker.fetch(issueRequest(fixtures.good2, "203.0.113.62"), env);
   assert.equal(b.status, 429);
-  assert.equal(kv.store.get(`rate:global:${today}:all`), "1");
-  for (const [key, ttl] of kv.ttls) assert.ok(ttl >= 86400, `${key} must carry an expirationTtl`);
+  assert.equal((await b.json()).error, "Relay is busy; try again later");
+  assert.equal(ns.object().state.storage.map.get("global"), 1);
 });
 
 // 15. A bad signature cannot burn another installation's daily bucket
 await withFetch(acmeDown, async () => {
-  const kv = new FakeKv();
-  const env = { ...ISSUE_ENV, OPENIX_RATE_KV: kv, OPENIX_RATE_PER_INSTALL_DAY: "1" };
+  const ns = new FakeDurableObjectNamespace();
+  const env = { ...ISSUE_ENV, OPENIX_RATE_DO: ns, OPENIX_RATE_PER_INSTALL_DAY: "1" };
   for (let i = 0; i < 3; i++) {
     const forged = await worker.fetch(issueRequest(badSig, `203.0.113.7${i}`), env);
     assert.equal(forged.status, 400);
   }
-  const real = await worker.fetch(issueRequest(fixtures.good, "203.0.113.79"), env);
-  assert.equal(real.status, 502, "the real owner still reaches ACME");
+  await capture("error", async () => {
+    const real = await worker.fetch(issueRequest(fixtures.good, "203.0.113.79"), env);
+    assert.equal(real.status, 502, "the real owner still reaches ACME");
+  });
 });
 
-// 20. A failing KV (exception, write quota) never turns into an uncaught 500: the request falls
-//     back to the in-isolate counters and the operator sees one error line for it
-for (const broken of ["get", "put"]) {
-  await withFetch(acmeOk(), async () => {
-    const kv = new FakeKv();
-    kv[broken] = async () => {
-      throw new Error(`KV ${broken} failed: daily write limit exceeded`);
-    };
-    const env = { ...ISSUE_ENV, OPENIX_RATE_KV: kv, OPENIX_RATE_GLOBAL_DAY: "100" };
+// 20. A failing Durable Object (exception, non-OK status, malformed reply) fails closed: 503, no
+//     ACME call at all, and one error line for the operator (no fallback to per-isolate memory,
+//     which would silently remove the hard global ceiling)
+for (const fail of [new Error("Durable Object reset because its code was updated"), 500, "malformed"]) {
+  const log = [];
+  await withFetch(acmeOk(log), async () => {
+    const ns = new FakeDurableObjectNamespace();
+    if (fail === "malformed") {
+      ns.object().instance.fetch = async () => Response.json({ ok: "yes" });
+    } else {
+      ns.fail = fail;
+    }
+    const env = { ...ISSUE_ENV, OPENIX_RATE_DO: ns };
     let res;
     const errors = await capture("error", async () => {
-      res = await worker.fetch(issueRequest(fixtures.good, `203.0.113.10${broken.length}`), env);
+      res = await worker.fetch(issueRequest(fixtures.good, "203.0.113.100"), env);
     });
-    assert.equal(res.status, 200, `KV ${broken} failure must not break issuance`);
-    assert.equal(errors.filter((e) => /KV/.test(e)).length, 1, errors.join("\n"));
+    assert.equal(res.status, 503, String(fail));
+    assert.deepEqual(await res.json(), { error: "Relay is busy; try again later" });
+    assert.equal(log.length, 0, `no ACME call may be made when the counter fails: ${log.join(",")}`);
+    assert.equal(errors.filter((e) => /Durable Object/.test(e)).length, 1, errors.join("\n"));
   });
 }
 
-// 21. Requests that fail verification never write to KV (KV has a daily write quota)
+// 21. Requests that fail verification never reach the Durable Object
 {
-  const kv = new FakeKv();
-  const env = { ...ISSUE_ENV, OPENIX_RATE_KV: kv };
+  const ns = new FakeDurableObjectNamespace();
+  const env = { ...ISSUE_ENV, OPENIX_RATE_DO: ns };
   for (const body of [{}, badSig, fixtures.wrong_host]) {
     const res = await worker.fetch(issueRequest(body, "203.0.113.110"), env);
     assert.equal(res.status, 400);
   }
-  assert.equal(kv.store.size, 0, [...kv.store.keys()].join(","));
+  assert.equal(ns.calls, 0);
 }
 
 // 22. Allowances are reserved before ACME is called and never refunded, so a failing upstream
 //     cannot be hammered for free; a refused (429) request reserves nothing
 await withFetch(acmeDown, async () => {
-  const kv = new FakeKv();
-  const env = { ...ISSUE_ENV, OPENIX_RATE_KV: kv, OPENIX_RATE_GLOBAL_DAY: "5", OPENIX_RATE_PER_INSTALL_DAY: "1" };
-  const first = await worker.fetch(issueRequest(fixtures.good, "203.0.113.120"), env);
-  assert.equal(first.status, 502);
+  const ns = new FakeDurableObjectNamespace();
+  const env = { ...ISSUE_ENV, OPENIX_RATE_DO: ns, OPENIX_RATE_GLOBAL_DAY: "5", OPENIX_RATE_PER_INSTALL_DAY: "1" };
+  const storage = ns.object().state.storage;
+  await capture("error", async () => {
+    const first = await worker.fetch(issueRequest(fixtures.good, "203.0.113.120"), env);
+    assert.equal(first.status, 502);
+  });
+  const writes = storage.writes;
   const retry = await worker.fetch(issueRequest(fixtures.good, "203.0.113.121"), env);
   assert.equal(retry.status, 429, "the failed attempt used the installation's allowance");
-  assert.equal(kv.store.get(`rate:global:${today}:all`), "1", "the refused retry reserved nothing");
-  assert.equal(kv.store.get(`rate:ip:${today}:203.0.113.121`), undefined);
+  assert.equal((await retry.json()).error, "Daily issuance limit reached for this installation");
+  assert.equal(storage.map.get("global"), 1, "the refused retry reserved nothing");
+  assert.equal(storage.map.get("ip:203.0.113.121"), undefined);
+  assert.equal(storage.writes, writes);
 });
 
-// 23. During a KV outage the in-isolate fallback still enforces the global cap
-await withFetch(acmeDown, async () => {
-  const kv = new FakeKv();
-  kv.get = async () => {
-    throw new Error("KV down");
-  };
-  const env = { ...ISSUE_ENV, OPENIX_RATE_KV: kv, OPENIX_RATE_GLOBAL_DAY: "0" };
-  await capture("error", async () => {
-    const res = await worker.fetch(issueRequest(fixtures.good2, "203.0.113.130"), env);
-    assert.equal(res.status, 429);
+// 23. A concurrent burst of verified requests (distinct installations and addresses) never places
+//     more ACME orders than the global ceiling
+{
+  const log = [];
+  await withFetch(acmeOk(log), async () => {
+    const ns = new FakeDurableObjectNamespace();
+    const env = { ...ISSUE_ENV, OPENIX_RATE_DO: ns, OPENIX_RATE_GLOBAL_DAY: "3" };
+    const results = await Promise.all(
+      fixtures.many.map((body, i) => worker.fetch(issueRequest(body, `192.0.2.${10 + i}`), env))
+    );
+    const orders = log.filter((l) => l === "POST https://acme.example/order").length;
+    assert.equal(orders, 3, `ACME orders ${orders} for a ceiling of 3`);
+    assert.equal(results.filter((r) => r.status === 200).length, 3);
+    assert.equal(results.filter((r) => r.status === 429).length, fixtures.many.length - 3);
+    assert.equal(ns.object().state.storage.map.get("global"), 3);
   });
+}
+
+// 26. Each refusal scope (checked ip, then install, then global) writes nothing
+{
+  const reserve = (obj, body) =>
+    obj.instance.fetch(new Request("https://openix-rate-counter/reserve", { method: "POST", body: JSON.stringify(body) }));
+  const limits = { perIp: 2, perInstall: 2, global: 5 };
+  const cases = [
+    [{ "ip:a": 2, "install:x": 2, global: 5 }, "ip"],
+    [{ "ip:a": 1, "install:x": 2, global: 5 }, "install"],
+    [{ "ip:a": 1, "install:x": 1, global: 5 }, "global"],
+  ];
+  for (const [seed, scope] of cases) {
+    const obj = new FakeDurableObjectNamespace().object();
+    const storage = obj.state.storage;
+    storage.map.set("day", today);
+    for (const [k, v] of Object.entries(seed)) storage.map.set(k, v);
+    const before = JSON.stringify([...storage.map]);
+    const res = await reserve(obj, { ipKey: "a", installId: "x", limits });
+    assert.deepEqual(await res.json(), { ok: false, scope });
+    assert.equal(storage.writes, 0, scope);
+    assert.equal(JSON.stringify([...storage.map]), before, scope);
+  }
+  const obj = new FakeDurableObjectNamespace().object();
+  obj.state.storage.map.set("day", today);
+  const ok = await reserve(obj, { ipKey: "a", installId: "x", limits });
+  assert.deepEqual(await ok.json(), { ok: true, globalUsed: 1 });
+  for (const key of ["ip:a", "install:x", "global"]) assert.equal(obj.state.storage.map.get(key), 1, key);
+  const bad = await reserve(obj, { ipKey: "a", installId: "x", limits: { perIp: -1, perInstall: 1, global: 1 } });
+  assert.equal(bad.status, 400);
+}
+
+// 27. A new UTC day clears every counter of the old day before counting
+{
+  const obj = new FakeDurableObjectNamespace().object();
+  const storage = obj.state.storage;
+  storage.map.set("day", today - 1);
+  storage.map.set("global", 5);
+  storage.map.set("ip:a", 5);
+  storage.map.set("install:old", 3);
+  const res = await obj.instance.fetch(
+    new Request("https://openix-rate-counter/reserve", {
+      method: "POST",
+      body: JSON.stringify({ ipKey: "a", installId: "x", limits: { perIp: 5, perInstall: 5, global: 5 } }),
+    })
+  );
+  assert.deepEqual(await res.json(), { ok: true, globalUsed: 1 });
+  assert.deepEqual(Object.fromEntries(storage.map), { day: today, "ip:a": 1, "install:x": 1, global: 1 });
+}
+
+// 28. Without the binding the in-isolate memory counters still enforce the per-install limit
+await withFetch(acmeOk(), async () => {
+  const env = { ...ISSUE_ENV, OPENIX_RATE_PER_INSTALL_DAY: "1" };
+  const install = fixtures.many[0];
+  const first = await worker.fetch(issueRequest(install, "198.51.100.150"), env);
+  assert.equal(first.status, 200);
+  const second = await worker.fetch(issueRequest(install, "198.51.100.151"), env);
+  assert.equal(second.status, 429);
+  assert.equal((await second.json()).error, "Daily issuance limit reached for this installation");
 });
 
 // 24. Upstream ACME detail never reaches the anonymous caller: a generic 502 with a reference,
@@ -557,4 +701,4 @@ await assert.rejects(
   /SAN must contain only|must match/
 );
 
-console.log("[OK] All 25 Cloudflare Worker relay crypto, CSR, body-cap, ACME timeout, rate-limit and install-id tests passed!");
+console.log("[OK] All 28 Cloudflare Worker relay crypto, CSR, body-cap, ACME timeout, rate-limit and install-id tests passed!");
