@@ -319,6 +319,7 @@ class FakeCertAuthority:
         self.relay_host = "u-0123456789ab.ox.example.test"
         self.relay_error: Exception | None = None
         self.relay_calls: list[str] = []
+        self.relay_access_keys: list[str] = []  # the access_key each relay call carried
         self.acme_error: Exception | None = None
         self.acme_calls: list[tuple[str, str, str | None, str | None]] = []
         self.accept_manual = False
@@ -337,6 +338,7 @@ class FakeCertAuthority:
         self, _session: Any, relay_url: str, _identity_key: Any, _server_key: Any, **_kw: Any
     ) -> IssuedCertResult:
         self.relay_calls.append(relay_url)
+        self.relay_access_keys.append(str(_kw.get("access_key", "")))
         if self.relay_error is not None:
             raise self.relay_error
         return self._issued(self.relay_host)

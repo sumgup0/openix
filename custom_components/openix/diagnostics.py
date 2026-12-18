@@ -29,6 +29,7 @@ TO_REDACT = {
     "broker_host",
     "hostname",
     "relay_url",
+    "relay_access_key",
     "acme_directory",
     "mac_hint",
     "client_cn",
