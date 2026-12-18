@@ -1421,6 +1421,18 @@ class OpenixPairPageView(HomeAssistantView):
             )
         ha_base = f"{request.scheme}://{request.host}"
         mac_cmd, win_cmd = pair_commands(ha_base)
+        # Over plain http (Home Assistant's LAN default) the script the commands download, which
+        # then asks for the Wi-Fi password, travels unencrypted. This page arrives over the same
+        # channel, so integrity cannot be fixed in-band; pairing must still work there, so say so.
+        http_warning = (
+            ""
+            if request.scheme == "https"
+            else '<div id="http-warning" class="warning"><strong>Unencrypted connection.</strong> '
+            "This page was opened over plain http, so the commands below download the pairing script "
+            "over an unencrypted connection. Anyone on the same network could alter it before it runs "
+            "and asks for your Wi-Fi password. Use them only on a network you trust, or open Home "
+            "Assistant by its https address and come back to this page.</div>"
+        )
         broker_host = html.escape(hub.cert_store.broker_host or "(not configured)")
         mqtt_port = hub.mqtt_port
         auth_url = html.escape(hub.auth_url)
@@ -1447,6 +1459,7 @@ class OpenixPairPageView(HomeAssistantView):
          background: var(--bg); color: var(--text); line-height: 1.5; padding: 24px 16px; }}
   .wrap {{ max-width: 720px; margin: 0 auto; }}
   .card {{ background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 20px; margin-bottom: 16px; }}
+  .warning {{ background: rgba(245,158,11,0.14); border: 1px solid rgba(245,158,11,0.45); border-radius: 12px; padding: 12px 14px; font-size: 13.5px; margin: 12px 0; }}
   .notice {{ background: rgba(56,189,248,0.10); border: 1px solid rgba(56,189,248,0.28); border-radius: 12px; padding: 12px 14px; font-size: 13.5px; margin-top: 12px; }}
   h1 {{ margin: 0 0 6px; font-size: 22px; }}
   h2 {{ margin: 0 0 8px; font-size: 16px; }}
@@ -1488,6 +1501,7 @@ class OpenixPairPageView(HomeAssistantView):
   <div class="card">
     <h2>1. Copy one command and paste it into a terminal</h2>
     <p class="sub">Do this while your computer is still on your home Wi-Fi. The command waits for you, so you can switch Wi-Fi after it starts.</p>
+    {http_warning}
     <div class="cmd-head"><strong>Mac or Linux (Terminal)</strong><button class="copy" type="button" onclick="copyCmd('cmd-mac', this)">Copy</button></div>
     <pre id="cmd-mac">{html.escape(mac_cmd)}</pre>
     <div class="cmd-head"><strong>Windows (PowerShell)</strong><button class="copy" type="button" onclick="copyCmd('cmd-win', this)">Copy</button></div>
