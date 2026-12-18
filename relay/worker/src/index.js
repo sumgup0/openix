@@ -8,7 +8,7 @@
  *   and RSA-2048 TLS broker private key locally. Private keys NEVER touch this Worker.
  * - Subdomains are deterministically bound to the caller's Ed25519 public key:
  *     u-<sha256(raw_ed25519_pubkey)[:n]>.<OPENIX_BASE_DOMAIN>
- *   with n = OPENIX_INSTALL_ID_HEX_LEN (12..64, default 12)
+ *   with n = OPENIX_INSTALL_ID_HEX_LEN (12..61, default 12)
  * - Every /v1/issue call verifies:
  *     1. Timestamp freshness (±300 s)
  *     2. Ed25519 signature over `openix-issue:{ts}:{sha256(csr_der)}`
@@ -35,7 +35,10 @@ const AMAZON_ROOT_CA_1_CROSS_SIGNED_SHA256 =
 // (forcing them to pair their purifiers again).
 const DEFAULT_INSTALL_ID_HEX_LEN = 12;
 const MIN_INSTALL_ID_HEX_LEN = 12;
-const MAX_INSTALL_ID_HEX_LEN = 64;
+// "u-" + 61 hex is 63 characters, the DNS label limit.
+const MAX_INSTALL_ID_HEX_LEN = 61;
+// The client puts the hostname in its CSR Common Name, which X.509 caps at 64 characters.
+const MAX_HOSTNAME_FOR_CN = 64;
 const DAY_MS = 86400_000;
 // Default ceiling on certificates the whole relay requests from the operator's ACME account per
 // day. Per-install keys are free to generate, so only this bounds how much of the account's
@@ -626,8 +629,11 @@ function envCount(env, name, fallback) {
   return Number(text);
 }
 
-/** Read OPENIX_INSTALL_ID_HEX_LEN; anything but an integer in range fails closed. */
-function readInstallIdHexLen(env) {
+/**
+ * Read OPENIX_INSTALL_ID_HEX_LEN; anything but an integer in range fails closed, as does a
+ * length that with the base domain would not fit the client's CSR Common Name.
+ */
+function readInstallIdHexLen(env, baseDomain) {
   const raw = env.OPENIX_INSTALL_ID_HEX_LEN;
   if (raw === undefined || raw === null || String(raw).trim() === "") return DEFAULT_INSTALL_ID_HEX_LEN;
   const text = String(raw).trim();
@@ -635,6 +641,12 @@ function readInstallIdHexLen(env) {
   if (!/^\d+$/.test(text) || n < MIN_INSTALL_ID_HEX_LEN || n > MAX_INSTALL_ID_HEX_LEN) {
     throw new ConfigError(
       `OPENIX_INSTALL_ID_HEX_LEN must be an integer from ${MIN_INSTALL_ID_HEX_LEN} to ${MAX_INSTALL_ID_HEX_LEN} (got ${JSON.stringify(text)})`
+    );
+  }
+  const length = "u-".length + n + 1 + baseDomain.length;
+  if (length > MAX_HOSTNAME_FOR_CN) {
+    throw new ConfigError(
+      `OPENIX_INSTALL_ID_HEX_LEN=${n} with OPENIX_BASE_DOMAIN=${JSON.stringify(baseDomain)} gives ${length}-character hostnames, but the CSR Common Name allows at most ${MAX_HOSTNAME_FOR_CN}; lower OPENIX_INSTALL_ID_HEX_LEN or use a shorter base domain`
     );
   }
   return n;
@@ -876,7 +888,7 @@ export default {
     if (request.method === "POST" && url.pathname === "/v1/hostname") {
       let hexLen;
       try {
-        hexLen = readInstallIdHexLen(env);
+        hexLen = readInstallIdHexLen(env, baseDomain);
       } catch (err) {
         return configErrorResp(err);
       }
@@ -901,7 +913,7 @@ export default {
       let hexLen;
       try {
         limits = readRateLimits(env);
-        hexLen = readInstallIdHexLen(env);
+        hexLen = readInstallIdHexLen(env, baseDomain);
       } catch (err) {
         return configErrorResp(err);
       }

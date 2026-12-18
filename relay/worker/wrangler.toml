@@ -10,7 +10,7 @@ routes = [
 
 [vars]
 OPENIX_BASE_DOMAIN = "ox.15ch.uk"
-# Hex digits of sha256(pubkey) in each user's hostname label (u-<hex>.<base domain>), 12..64.
+# Hex digits of sha256(pubkey) in each user's hostname label (u-<hex>.<base domain>), 12..61.
 # 32 for NEW deployments: 12 hex (48 bits) is short enough for a GPU vanity-key search to forge
 # a second key for one victim's hostname. EXISTING deployments must keep 12 (or delete this
 # line): changing it changes every user's hostname and forces them to pair their purifiers again.
