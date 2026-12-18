@@ -144,6 +144,8 @@ Hidden network, or the list does not show yours? Choose `0) My network is not li
 | `openix.renew_certificate` | Checks the hub certificate and renews it when due. | `force`: renew even if it is not due yet (default on) |
 | `openix.send_attribute` | Advanced: sends one raw setting to a purifier, for testing. | `entity_id`: the purifier's fan entity; `attribute`: code such as `A02`; `value`: text such as `"1"` |
 
+All four are for administrators only: a call from a non-admin user is refused, while automations and scripts can still use them. They open the pairing window, spend certificate rate limits, or write raw settings, which a household member's login should not be able to do.
+
 Everyday control uses the standard `fan.*` and `switch.*` actions. An action fails with a clear message when the purifier is offline or does not confirm the change. Openix provides no triggers or conditions of its own; use the entities.
 
 ## How Data Is Updated
