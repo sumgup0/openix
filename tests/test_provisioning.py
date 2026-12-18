@@ -705,3 +705,41 @@ def test_pair_status_events_carry_the_stage_for_the_page_checklist() -> None:
     assert [e["stage"] for e in body["events"]] == ["cert_issued", ""]
     assert body["newly_paired_count"] == 1
     assert "AA" not in resp.text  # the purifier's MAC never leaves the hub
+
+
+def test_pair_status_masks_purifier_macs_and_lan_addresses_in_event_messages() -> None:
+    import asyncio
+
+    # The real hub messages (auth_server._emit, hub._on_pairing_device_connected) embed the
+    # purifier MAC and its LAN address; the status endpoint is unauthenticated.
+    events = [
+        {
+            "time": "10:00:00",
+            "level": "info",
+            "message": "Purifier AA:BB:CC:DD:EE:FF (192.168.1.50) requested setup token - issued.",
+            "meta": {"stage": "token", "mac": "AABBCCDDEEFF", "ip": "192.168.1.50"},
+        },
+        {
+            "time": "10:00:03",
+            "level": "warning",
+            "message": "Pairing connection from fe80::1c2d:3e4f:5a6b:7c8d timed out waiting for HTTP request.",
+            "meta": {},
+        },
+        {
+            "time": "10:00:05",
+            "level": "info",
+            "message": "Purifier A1B2C3D4E5F6_x9 (::ffff:10.0.0.7) connected over strict local mTLS! Ready.",
+            "meta": {"stage": "mqtt_connected", "device_id": "A1B2C3D4E5F6_x9", "mac": ""},
+        },
+    ]
+    resp = asyncio.run(OpenixPairStatusView().get(_view_request(_fake_hub(events, ["A1B2C3D4E5F6_x9"]))))
+    body = json.loads(resp.text)
+    for secret in ("AA:BB:CC:DD", "AABBCCDD", "192.168.1.50", "fe80::1c2d", "A1B2C3D4", "10.0.0.7"):
+        assert secret not in resp.text, secret
+    messages = [e["message"] for e in body["events"]]
+    # Enough is left to tell two purifiers apart in the log.
+    assert "**:**:**:**:EE:FF" in messages[0]
+    assert "E5F6" in messages[2]
+    assert [e["stage"] for e in body["events"]] == ["token", "", "mqtt_connected"]
+    assert body["newly_paired_count"] == 1
+

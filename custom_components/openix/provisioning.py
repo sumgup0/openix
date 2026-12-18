@@ -10,7 +10,9 @@ Serves three Home Assistant HTTP views:
 from __future__ import annotations
 
 import html
+import ipaddress
 import json
+import re
 
 from aiohttp import web
 
@@ -27,6 +29,36 @@ from .runtime import get_loaded_hub
 
 # Scripts and status must never be served from a browser/proxy cache (they embed live settings).
 _NO_STORE = {"Cache-Control": "no-store"}
+
+# Masking for the unauthenticated /openix/pair/status JSON. The hub's pairing log embeds the
+# purifier MAC (colon form or bare, also inside Winix device ids) and its LAN address; anyone
+# who can reach Home Assistant while the window is open may poll that endpoint, so only the last
+# two MAC octets survive (enough to tell two purifiers apart in the log) and addresses are hidden.
+# The authenticated config-flow wizard reads the hub snapshot directly and keeps full detail.
+_MAC_SEPARATED_RE = re.compile(
+    r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{2}([:-])(?:[0-9A-Fa-f]{2}\1){4}[0-9A-Fa-f]{2}(?![0-9A-Fa-f])"
+)
+_MAC_BARE_RE = re.compile(r"(?<![0-9A-Za-z])[0-9A-Fa-f]{12}(?![0-9A-Fa-f])")
+# Candidate address tokens; each is confirmed with ipaddress so plain numbers and times stay.
+_ADDRESS_TOKEN_RE = re.compile(r"[0-9A-Fa-f:.]*[:.][0-9A-Fa-f:.]*(?:%[0-9A-Za-z_.-]+)?")
+_ADDRESS_HIDDEN = "[address hidden]"
+
+
+def _mask_address_token(match: re.Match[str]) -> str:
+    token = match.group(0)
+    core = token.rstrip(".:")
+    try:
+        ipaddress.ip_address(core.split("%", 1)[0])
+    except ValueError:
+        return token
+    return _ADDRESS_HIDDEN + token[len(core) :]
+
+
+def redact_pairing_text(text: str) -> str:
+    """Mask MAC addresses to their last two octets and hide IPv4/IPv6 addresses."""
+    text = _MAC_SEPARATED_RE.sub(lambda m: "**:**:**:**:" + m.group(0)[-5:].replace("-", ":"), text)
+    text = _MAC_BARE_RE.sub(lambda m: "********" + m.group(0)[-4:], text)
+    return _ADDRESS_TOKEN_RE.sub(_mask_address_token, text)
 
 
 def pair_commands(ha_base: str) -> tuple[str, str]:
@@ -1287,7 +1319,11 @@ class OpenixPairScriptView(HomeAssistantView):
 
 
 class OpenixPairStatusView(HomeAssistantView):
-    """Returns live non-secret pairing status and timeline for the guided web wizard."""
+    """Returns live pairing status and timeline for the guided web page.
+
+    Unauthenticated (the page is opened on whatever device is handy), so it returns only
+    counts, stages and redacted log lines - never device ids, full MACs or LAN addresses.
+    """
 
     url = PAIR_STATUS_PATH
     name = "openix:pair_status"
@@ -1314,7 +1350,7 @@ class OpenixPairStatusView(HomeAssistantView):
                     {
                         "time": e["time"],
                         "level": e["level"],
-                        "message": e["message"],
+                        "message": redact_pairing_text(str(e["message"])),
                         "stage": (e.get("meta") or {}).get("stage", ""),
                     }
                     for e in snap["events"]
