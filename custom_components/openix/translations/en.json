@@ -16,11 +16,13 @@
         "description": "Openix will generate a private key locally inside Home Assistant and request a free Amazon Root CA 1 certificate for your unique subdomain. Your private key never leaves Home Assistant.\n\nLast detail: {error_detail}",
         "data": {
           "relay_url": "Openix Certificate Relay URL",
+          "relay_access_key": "Relay Access Key (optional)",
           "mqtt_port": "Local mTLS MQTT Port (auto-checked free port, default 8894)",
           "auth_port": "Temporary Local Pairing Port (default 443)"
         },
         "data_description": {
           "relay_url": "The web address of the free certificate relay that signs your certificate. Keep the default unless you run your own relay.",
+          "relay_access_key": "Only for a private relay that requires an access key (OPENIX_ACCESS_KEY). Leave it empty for the default public relay. It is kept in Home Assistant's configuration storage and removed from diagnostics.",
           "mqtt_port": "The port on Home Assistant that your purifiers connect to once they are paired. Keep the suggested free port unless you need a different one.",
           "auth_port": "The port Home Assistant opens only while you pair a purifier. Keep 443 unless another app on this computer already uses it."
         }
@@ -89,10 +91,12 @@
         "title": "Switch to Quick Setup (Certificate Relay)",
         "description": "Quick Setup gives you a new hostname under the relay's domain when you come from another mode, so purifiers must be paired again.\n\nLast detail: {error_detail}",
         "data": {
-          "relay_url": "Openix Certificate Relay URL"
+          "relay_url": "Openix Certificate Relay URL",
+          "relay_access_key": "Relay Access Key (optional)"
         },
         "data_description": {
-          "relay_url": "The web address of the free certificate relay that signs your certificate. Keep the default unless you run your own relay."
+          "relay_url": "The web address of the free certificate relay that signs your certificate. Keep the default unless you run your own relay.",
+          "relay_access_key": "Only for a private relay that requires an access key (OPENIX_ACCESS_KEY). The saved key is not shown here: enter it again to keep it, because leaving this empty removes it. It is kept in Home Assistant's configuration storage and removed from diagnostics."
         }
       },
       "reconfigure_aws_acme": {
@@ -130,6 +134,7 @@
       "relay_unreachable": "Could not reach the certificate relay. Check internet access or relay URL.",
       "relay_error": "The certificate relay returned an error. See detail above.",
       "relay_rate_limited": "Daily certificate limit reached on the relay. Try again later.",
+      "relay_unauthorized": "The certificate relay requires an access key, or the access key you entered is wrong. Enter the key its operator set as OPENIX_ACCESS_KEY.",
       "acme_unreachable": "Could not reach the AWS ACME directory URL.",
       "acme_auth_failed": "AWS ACME rejected your EAB Key ID / HMAC Key.",
       "acme_domain_pending": "Your domain's AWS ACM validation CNAME is not active yet.",
@@ -218,6 +223,7 @@
       "relay_unreachable": "Could not reach the certificate relay.",
       "relay_error": "Certificate relay returned an error.",
       "relay_rate_limited": "Relay daily rate limit reached.",
+      "relay_unauthorized": "The certificate relay requires an access key, or the saved access key is wrong. Enter the key again under Reconfigure.",
       "acme_unreachable": "Could not reach AWS ACME directory.",
       "acme_auth_failed": "AWS ACME rejected EAB credentials.",
       "acme_domain_pending": "AWS ACM domain validation CNAME is not active yet.",

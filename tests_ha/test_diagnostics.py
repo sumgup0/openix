@@ -19,6 +19,7 @@ from custom_components.openix.const import (
     CONF_ACME_EAB_KID,
     CONF_MANUAL_CERT_PEM,
     CONF_MANUAL_KEY_PEM,
+    CONF_RELAY_ACCESS_KEY,
     CONF_RELAY_URL,
 )
 
@@ -94,6 +95,30 @@ async def test_config_entry_diagnostics_are_useful_and_contain_no_secrets(
     assert purifier["model_id"] == "C545"
     assert purifier["state"]["power"] is True
     assert "**REDACTED**" in text
+
+
+RELAY_KEY = "test-relay-key-0123456789"  # obvious dummy, never a real access key
+
+
+@pytest.fixture
+def keyed_entry(hass: HomeAssistant, config_entry):
+    """Entry for a private relay, holding its access key (before it is set up)."""
+    hass.config_entries.async_update_entry(
+        config_entry, data={**config_entry.data, CONF_RELAY_ACCESS_KEY: RELAY_KEY}
+    )
+    return config_entry
+
+
+async def test_config_entry_diagnostics_never_contain_the_relay_access_key(
+    hass: HomeAssistant, hass_client, keyed_entry, hub
+) -> None:
+    config_entry = keyed_entry
+    assert await async_setup_component(hass, "diagnostics", {})
+
+    diag = await get_diagnostics_for_config_entry(hass, hass_client, config_entry)
+
+    assert RELAY_KEY not in json.dumps(diag)
+    assert diag["entry"]["data"][CONF_RELAY_ACCESS_KEY] == "**REDACTED**"
 
 
 async def test_device_diagnostics_describe_one_purifier_without_secrets(

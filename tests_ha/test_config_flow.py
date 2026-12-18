@@ -35,6 +35,7 @@ from custom_components.openix.const import (
     CONF_MANUAL_CERT_PEM,
     CONF_MANUAL_KEY_PEM,
     CONF_MQTT_PORT,
+    CONF_RELAY_ACCESS_KEY,
     CONF_RELAY_URL,
     DEFAULT_RELAY_URL,
     DOMAIN,
@@ -46,6 +47,7 @@ from conftest import async_setup_openix
 ACME_DIRECTORY = "https://acme.example.test/directory"
 OWN_HOST = "openix.example.com"
 HA_IP = "10.10.10.10"  # what the test instance reports as its own LAN address
+RELAY_KEY = "test-relay-key"  # obvious dummy, never a real access key
 
 
 @contextlib.contextmanager
@@ -118,6 +120,41 @@ async def test_quick_setup_creates_the_entry_after_a_matching_dns_check(
     await hass.async_block_till_done()
     assert entry.unique_id == DOMAIN and entry.state is ConfigEntryState.LOADED
     assert entry.runtime_data.mqtt_port == mqtt
+    await _unload(hass, entry)
+
+
+async def test_quick_setup_with_a_relay_access_key_provisions_with_it_and_stores_it(
+    hass: HomeAssistant, ports, authority, dns
+) -> None:
+    mqtt, auth = ports
+    result = await _start(hass)
+    result = await _configure(hass, result, {CONF_CERT_MODE: CERT_MODE_RELAY})
+    assert result["step_id"] == "relay"
+    result = await _configure(
+        hass,
+        result,
+        {
+            CONF_RELAY_URL: "https://relay.example.test",
+            CONF_RELAY_ACCESS_KEY: f" {RELAY_KEY} ",
+            CONF_MQTT_PORT: mqtt,
+            CONF_AUTH_PORT: auth,
+        },
+    )
+    result = await _finish_dns(hass, result, dns, host=authority.relay_host)
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"] == {
+        CONF_CERT_MODE: CERT_MODE_RELAY,
+        CONF_BROKER_HOST: authority.relay_host,
+        CONF_RELAY_URL: "https://relay.example.test",
+        CONF_RELAY_ACCESS_KEY: RELAY_KEY,
+        CONF_ACME_DIRECTORY: "",
+    }
+    assert authority.relay_access_keys == [RELAY_KEY]
+    (entry,) = hass.config_entries.async_entries(DOMAIN)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.runtime_data.cert_store.relay_access_key == RELAY_KEY  # what renewal will send
     await _unload(hass, entry)
 
 
@@ -279,6 +316,20 @@ async def test_relay_failure_is_shown_and_a_retry_succeeds(
 
     authority.relay_error = None
     result = await _configure(hass, result, _relay_input(ports))
+    await _created(hass, result, dns, authority.relay_host)
+
+
+async def test_relay_refusing_the_access_key_is_shown_as_its_own_error_and_a_retry_succeeds(
+    hass: HomeAssistant, ports, authority, dns
+) -> None:
+    authority.relay_error = CertProvisionError("needs a key", error_code="relay_unauthorized")
+    result = await _configure(hass, await _relay_form(hass), _relay_input(ports))
+    assert result["type"] is FlowResultType.FORM and result["step_id"] == "relay"
+    assert result["errors"] == {"base": "relay_unauthorized"}
+
+    authority.relay_error = None
+    result = await _configure(hass, result, _relay_input(ports, **{CONF_RELAY_ACCESS_KEY: RELAY_KEY}))
+    assert authority.relay_access_keys == ["", RELAY_KEY]
     await _created(hass, result, dns, authority.relay_host)
 
 
@@ -612,6 +663,31 @@ async def test_reconfigure_to_a_new_relay_url_restarts_with_the_new_hostname(
     assert entry.runtime_data is not old_hub  # the integration restarted
     assert entry.runtime_data.cert_store.broker_host == authority.relay_host
     assert entry.runtime_data.mqtt_server.is_running
+    await _unload(hass, entry)
+
+
+async def test_reconfigure_relay_stores_an_access_key_and_an_empty_field_clears_it(
+    hass: HomeAssistant, installation, authority
+) -> None:
+    entry, hub = installation
+    result = await _reconfigure(hass, entry, CERT_MODE_RELAY, hub.mqtt_port)
+    result = await _configure(hass, result, {CONF_RELAY_URL: DEFAULT_RELAY_URL, CONF_RELAY_ACCESS_KEY: RELAY_KEY})
+    assert result["reason"] == "reconfigure_successful"
+    await hass.async_block_till_done()
+    assert entry.data[CONF_RELAY_ACCESS_KEY] == RELAY_KEY
+    assert entry.runtime_data.cert_store.relay_access_key == RELAY_KEY
+
+    result = await _reconfigure(hass, entry, CERT_MODE_RELAY, entry.runtime_data.mqtt_port)
+    defaults = {str(k): k.default() for k in result["data_schema"].schema}
+    assert defaults[CONF_RELAY_ACCESS_KEY] == ""  # the saved secret is never put back into the form
+    result = await _configure(hass, result, {CONF_RELAY_URL: DEFAULT_RELAY_URL, CONF_RELAY_ACCESS_KEY: ""})
+    assert result["reason"] == "reconfigure_successful"
+    await hass.async_block_till_done()
+
+    assert authority.relay_access_keys == [RELAY_KEY, ""]
+    assert CONF_RELAY_ACCESS_KEY not in entry.data
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.runtime_data.cert_store.relay_access_key == ""
     await _unload(hass, entry)
 
 
