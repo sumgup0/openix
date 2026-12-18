@@ -23,7 +23,7 @@ const fixtures = JSON.parse(
   execFileSync("python3", [
     "-c",
     `
-import base64, hashlib, json, time
+import base64, datetime, hashlib, json, time
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
@@ -58,7 +58,25 @@ id_key2 = ed25519.Ed25519PrivateKey.generate()
 raw_pub2 = id_key2.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
 host2 = f"u-{hashlib.sha256(raw_pub2).hexdigest()[:12]}.ox.15ch.uk"
 
+# A stand-in chain whose leaf names "Amazon Root CA 1" / "Amazon" as issuer, which is what the
+# Worker's chain check accepts, so the fake ACME server below can complete an issuance.
+root_key = ec.generate_private_key(ec.SECP256R1())
+root_name = x509.Name([
+    x509.NameAttribute(NameOID.COMMON_NAME, "Amazon Root CA 1"),
+    x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Amazon"),
+])
+now = datetime.datetime.now(datetime.timezone.utc)
+leaf = (x509.CertificateBuilder()
+    .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, host)]))
+    .issuer_name(root_name)
+    .public_key(rsa.generate_private_key(65537, 2048).public_key())
+    .serial_number(x509.random_serial_number())
+    .not_valid_before(now - datetime.timedelta(days=1))
+    .not_valid_after(now + datetime.timedelta(days=45))
+    .sign(root_key, hashes.SHA256()))
+
 print(json.dumps({
+    "fake_chain_pem": leaf.public_bytes(serialization.Encoding.PEM).decode(),
     "expected_host": host,
     "raw_pub_b64": b64u(raw_pub),
     "good": make_signed(host, 2048),
@@ -233,6 +251,50 @@ class FakeKv {
   }
 }
 
+/** A minimal ACME server that completes every order with the fixture chain. */
+function acmeOk(log = []) {
+  const nonce = { "Replay-Nonce": "n" };
+  return async (url, init = {}) => {
+    const method = init.method || "GET";
+    log.push(`${method} ${url}`);
+    if (url === ISSUE_ENV.OPENIX_ACME_DIRECTORY) {
+      return Response.json({
+        newNonce: "https://acme.example/nonce",
+        newAccount: "https://acme.example/acct",
+        newOrder: "https://acme.example/order",
+      });
+    }
+    if (method === "HEAD") return new Response(null, { headers: nonce });
+    const reply = (body, status, extra = {}) =>
+      new Response(typeof body === "string" ? body : JSON.stringify(body), {
+        status,
+        headers: { ...nonce, ...extra },
+      });
+    if (url.endsWith("/acct")) return reply({}, 200, { Location: "https://acme.example/acct/1" });
+    if (url.endsWith("/order")) {
+      return reply({ status: "ready", finalize: "https://acme.example/fin" }, 201, {
+        Location: "https://acme.example/order/1",
+      });
+    }
+    if (url.endsWith("/fin")) return reply({ status: "valid", certificate: "https://acme.example/cert" }, 200);
+    if (url.endsWith("/cert")) return reply(fixtures.fake_chain_pem, 200);
+    throw new Error(`unexpected ACME call ${method} ${url}`);
+  };
+}
+
+/** Collect console.<level> lines while fn runs. */
+async function capture(level, fn) {
+  const real = console[level];
+  const lines = [];
+  console[level] = (...args) => lines.push(args.join(" "));
+  try {
+    await fn();
+  } finally {
+    console[level] = real;
+  }
+  return lines;
+}
+
 const badSig = { ...fixtures.good, signature_b64: b64u(new Uint8Array(64)) };
 const today = Math.floor(Date.now() / 86400_000);
 
@@ -297,6 +359,35 @@ await withFetch(acmeDown, async () => {
   assert.equal(real.status, 502, "the real owner still reaches ACME");
 });
 
+// 20. A failing KV (exception, write quota) never turns into an uncaught 500: the request falls
+//     back to the in-isolate counters and the operator sees one error line for it
+for (const broken of ["get", "put"]) {
+  await withFetch(acmeOk(), async () => {
+    const kv = new FakeKv();
+    kv[broken] = async () => {
+      throw new Error(`KV ${broken} failed: daily write limit exceeded`);
+    };
+    const env = { ...ISSUE_ENV, OPENIX_RATE_KV: kv, OPENIX_RATE_GLOBAL_DAY: "100" };
+    let res;
+    const errors = await capture("error", async () => {
+      res = await worker.fetch(issueRequest(fixtures.good, `203.0.113.10${broken.length}`), env);
+    });
+    assert.equal(res.status, 200, `KV ${broken} failure must not break issuance`);
+    assert.equal(errors.filter((e) => /KV/.test(e)).length, 1, errors.join("\n"));
+  });
+}
+
+// 21. Requests that fail verification never write to KV (KV has a daily write quota)
+{
+  const kv = new FakeKv();
+  const env = { ...ISSUE_ENV, OPENIX_RATE_KV: kv };
+  for (const body of [{}, badSig, fixtures.wrong_host]) {
+    const res = await worker.fetch(issueRequest(body, "203.0.113.110"), env);
+    assert.equal(res.status, 400);
+  }
+  assert.equal(kv.store.size, 0, [...kv.store.keys()].join(","));
+}
+
 // 16. Rate keys: /64 grouping, IPv4-mapped unwrapping, and one shared bucket for junk
 assert.equal(rateKeyForIp("2001:DB8:0:1::5"), rateKeyForIp("2001:db8:0:1:ffff:ffff:ffff:ffff"));
 assert.notEqual(rateKeyForIp("2001:db8:0:1::5"), rateKeyForIp("2001:db8:0:2::5"));
@@ -307,4 +398,4 @@ for (const junk of ["", "unknown", "1.2.3.256", "1::2::3", "1:2:3:4:5:6:7:8:9", 
   assert.equal(rateKeyForIp(junk), "unparsable", junk);
 }
 
-console.log("[OK] All 16 Cloudflare Worker relay crypto, CSR, body-cap, ACME timeout and rate-limit tests passed!");
+console.log("[OK] All 18 Cloudflare Worker relay crypto, CSR, body-cap, ACME timeout and rate-limit tests passed!");

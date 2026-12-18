@@ -702,6 +702,33 @@ function memoryCounters() {
 }
 
 /**
+ * KV counters that degrade instead of failing: on the first KV error (exception, exhausted
+ * write quota) the rest of the request uses the in-isolate counters and one error is logged.
+ * The in-isolate fallback skips the "ip" scope, because that bucket was already enforced in
+ * memory before verification and must not count this request twice.
+ */
+function resilientKvCounters(kv) {
+  const primary = kvCounters(kv);
+  const fallback = memoryCounters();
+  let failed = false;
+  const call = async (op, scope, key) => {
+    if (!failed) {
+      try {
+        return await primary[op](scope, key);
+      } catch (err) {
+        failed = true;
+        console.error(
+          `[openix-relay] KV rate counters unavailable, using in-isolate counters for this request: ${err?.message ?? err}`
+        );
+      }
+    }
+    if (scope === "ip") return op === "count" ? 0 : undefined;
+    return fallback[op](scope, key);
+  };
+  return { count: (scope, key) => call("count", scope, key), add: (scope, key) => call("add", scope, key) };
+}
+
+/**
  * Fixed UTC-day counters in Workers KV, shared by every isolate. KV is eventually consistent
  * and has no atomic increment, so concurrent or cross-location requests can each read the same
  * value: the limits are approximate (they can overshoot a little), never exact.
@@ -811,15 +838,17 @@ export default {
         console.error(`[openix-relay] configuration error: ${err.message}`);
         return jsonResp({ error: "Relay is misconfigured" }, 500);
       }
-      const counters = env.OPENIX_RATE_KV ? kvCounters(env.OPENIX_RATE_KV) : memoryCounters();
+      const memory = memoryCounters();
 
+      // Pre-verification throttle: in-isolate memory only. It exists to shed junk cheaply and
+      // bounds the signature/CSR work per caller; it never writes to KV, so unauthenticated
+      // requests cannot burn the KV daily write quota or hammer one hot key.
       // CF-Connecting-IP is set by Cloudflare's edge and cannot be supplied by the caller.
-      // Charged before verification on purpose: it bounds signature/CSR work per caller.
       const ipKey = rateKeyForIp(request.headers.get("CF-Connecting-IP") || "");
-      if ((await counters.count("ip", ipKey)) >= limits.perIp) {
+      if ((await memory.count("ip", ipKey)) >= limits.perIp) {
         return jsonResp({ error: "Rate limit exceeded for IP" }, 429);
       }
-      await counters.add("ip", ipKey);
+      await memory.add("ip", ipKey);
 
       let verified;
       try {
@@ -829,18 +858,27 @@ export default {
         return jsonResp({ error: err.message }, err instanceof PayloadTooLarge ? 413 : 400);
       }
 
-      // The install and global buckets are only charged once the signature has proven the
-      // caller owns the key (so nobody can burn another installation's bucket), and only when
-      // every limit has room (so a request refused here spends nothing).
-      if ((await counters.count("install", verified.installId)) >= limits.perInstall) {
+      // Only verified requests touch the shared (KV) counters. The per-IP KV bucket is the
+      // cross-isolate version of the throttle above. The install and global buckets are only
+      // charged once the signature has proven the caller owns the key (so nobody can burn
+      // another installation's bucket), and only when every limit has room (so a request
+      // refused here spends nothing).
+      const shared = env.OPENIX_RATE_KV ? resilientKvCounters(env.OPENIX_RATE_KV) : memory;
+      if (env.OPENIX_RATE_KV) {
+        if ((await shared.count("ip", ipKey)) >= limits.perIp) {
+          return jsonResp({ error: "Rate limit exceeded for IP" }, 429);
+        }
+        await shared.add("ip", ipKey);
+      }
+      if ((await shared.count("install", verified.installId)) >= limits.perInstall) {
         return jsonResp({ error: "Daily issuance limit reached for this installation" }, 429);
       }
-      if ((await counters.count("global", "all")) >= limits.global) {
+      if ((await shared.count("global", "all")) >= limits.global) {
         console.warn(`[openix-relay] global daily issuance ceiling reached; refusing ${verified.hostname}`);
         return jsonResp({ error: "Relay is busy; try again later" }, 429);
       }
-      await counters.add("install", verified.installId);
-      await counters.add("global", "all");
+      await shared.add("install", verified.installId);
+      await shared.add("global", "all");
 
       try {
         const issued = await issueViaAcme(env, verified.hostname, verified.csrDer);
