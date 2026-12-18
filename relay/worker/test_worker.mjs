@@ -313,15 +313,23 @@ const today = Math.floor(Date.now() / 86400_000);
   assert.equal(mapped.status, 429);
 }
 
-// 12. In-isolate global daily ceiling: once spent, further valid installs get a generic 429
-await withFetch(acmeDown, async () => {
+// 12. In-isolate global daily ceiling: once spent, further valid installs get a generic 429, and
+//     the operator is warned once at 80 % and once when it is hit (not on every refusal)
+await withFetch(acmeOk(), async () => {
   const env = { ...ISSUE_ENV, OPENIX_RATE_GLOBAL_DAY: "1" };
-  const a = await worker.fetch(issueRequest(fixtures.good, "198.51.100.12"), env);
-  assert.equal(a.status, 502);
-  const b = await worker.fetch(issueRequest(fixtures.good2, "198.51.100.13"), env);
-  assert.equal(b.status, 429);
+  let b;
+  const warnings = await capture("warn", async () => {
+    const a = await worker.fetch(issueRequest(fixtures.good, "198.51.100.12"), env);
+    assert.equal(a.status, 200);
+    b = await worker.fetch(issueRequest(fixtures.good2, "198.51.100.13"), env);
+    assert.equal(b.status, 429);
+    const again = await worker.fetch(issueRequest(fixtures.good2, "198.51.100.14"), env);
+    assert.equal(again.status, 429);
+  });
   const body = await b.json();
   assert.doesNotMatch(body.error, /installation|IP/, "the global ceiling message stays generic");
+  assert.equal(warnings.filter((w) => /80%/.test(w)).length, 1, warnings.join("\n"));
+  assert.equal(warnings.filter((w) => /ceiling reached/.test(w)).length, 1, warnings.join("\n"));
 });
 
 // 13. With a KV binding the counters live in KV: a counter another isolate wrote is honoured
@@ -334,13 +342,13 @@ await withFetch(acmeDown, async () => {
 });
 
 // 14. KV global ceiling: rejected requests do not spend it, and keys expire on their own
-await withFetch(acmeDown, async () => {
+await withFetch(acmeOk(), async () => {
   const kv = new FakeKv();
   const env = { ...ISSUE_ENV, OPENIX_RATE_KV: kv, OPENIX_RATE_GLOBAL_DAY: "1" };
   const rejected = await worker.fetch(issueRequest(badSig, "203.0.113.60"), env);
   assert.equal(rejected.status, 400);
   const a = await worker.fetch(issueRequest(fixtures.good, "203.0.113.61"), env);
-  assert.equal(a.status, 502, "an invalid request must not consume the global ceiling");
+  assert.equal(a.status, 200, "an invalid request must not consume the global ceiling");
   const b = await worker.fetch(issueRequest(fixtures.good2, "203.0.113.62"), env);
   assert.equal(b.status, 429);
   assert.equal(kv.store.get(`rate:global:${today}:all`), "1");
@@ -388,6 +396,17 @@ for (const broken of ["get", "put"]) {
   assert.equal(kv.store.size, 0, [...kv.store.keys()].join(","));
 }
 
+// 22. A failed upstream issuance spends neither the installation's nor the global allowance
+await withFetch(acmeDown, async () => {
+  const kv = new FakeKv();
+  const env = { ...ISSUE_ENV, OPENIX_RATE_KV: kv, OPENIX_RATE_GLOBAL_DAY: "1", OPENIX_RATE_PER_INSTALL_DAY: "1" };
+  for (let i = 0; i < 2; i++) {
+    const res = await worker.fetch(issueRequest(fixtures.good, `203.0.113.12${i}`), env);
+    assert.equal(res.status, 502, `attempt ${i + 1} still reaches ACME`);
+  }
+  assert.equal(kv.store.get(`rate:global:${today}:all`), undefined);
+});
+
 // 16. Rate keys: /64 grouping, IPv4-mapped unwrapping, and one shared bucket for junk
 assert.equal(rateKeyForIp("2001:DB8:0:1::5"), rateKeyForIp("2001:db8:0:1:ffff:ffff:ffff:ffff"));
 assert.notEqual(rateKeyForIp("2001:db8:0:1::5"), rateKeyForIp("2001:db8:0:2::5"));
@@ -398,4 +417,4 @@ for (const junk of ["", "unknown", "1.2.3.256", "1::2::3", "1:2:3:4:5:6:7:8:9", 
   assert.equal(rateKeyForIp(junk), "unparsable", junk);
 }
 
-console.log("[OK] All 18 Cloudflare Worker relay crypto, CSR, body-cap, ACME timeout and rate-limit tests passed!");
+console.log("[OK] All 19 Cloudflare Worker relay crypto, CSR, body-cap, ACME timeout and rate-limit tests passed!");

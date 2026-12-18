@@ -517,6 +517,13 @@ class _StubRelay:
         raise self._issue_error
 
 
+class _IssuingRelay(_StubRelay):
+    """A stub whose upstream issuance always succeeds."""
+
+    async def issue(self, hostname: str, _csr_der: bytes) -> dict:
+        return {"hostname": hostname, "fullchain_pem": "-----BEGIN CERTIFICATE-----\n", "not_after": "later"}
+
+
 async def _post_issue(relay: _StubRelay, payload: str) -> int:
     async with TestClient(TestServer(create_app(relay))) as client:  # type: ignore[arg-type]
         resp = await client.post(
@@ -590,7 +597,7 @@ def test_relay_ip_limit_covers_a_whole_ipv6_64() -> None:
 
 
 def test_relay_global_daily_ceiling_is_a_generic_429_and_ignores_rejected_requests() -> None:
-    relay = _StubRelay(AcmeError("upstream down"))
+    relay = _IssuingRelay()
     relay.global_limiter = SlidingWindowLimiter(max_events=1, window_s=86400.0)
     id_a, host_a = _relay_identity()
     id_b, host_b = _relay_identity()
@@ -600,8 +607,33 @@ def test_relay_global_daily_ceiling_is_a_generic_429_and_ignores_rejected_reques
     results = asyncio.run(
         _post_issues(relay, [(json.dumps(forged), {}), (json.dumps(good_a), {}), (json.dumps(good_b), {})])
     )
-    assert [status for status, _ in results] == [400, 502, 429]
+    assert [status for status, _ in results] == [400, 200, 429]
     assert "installation" not in results[2][1]["error"] and "IP" not in results[2][1]["error"]
+
+
+def test_relay_failed_upstream_issuance_spends_neither_install_nor_global_allowance() -> None:
+    relay = _StubRelay(AcmeError("upstream down"))
+    relay.install_limiter = SlidingWindowLimiter(max_events=1, window_s=86400.0)
+    relay.global_limiter = SlidingWindowLimiter(max_events=1, window_s=86400.0)
+    id_a, host_a = _relay_identity()
+    good = json.dumps(_signed_issue(id_a, _csr(host_a, [x509.DNSName(host_a)])))
+    results = asyncio.run(_post_issues(relay, [(good, {}), (good, {}), (good, {})]))
+    assert [status for status, _ in results] == [502, 502, 502]
+
+
+def test_relay_warns_the_operator_once_near_and_once_at_the_global_ceiling(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    relay = _IssuingRelay()
+    relay.global_limiter = SlidingWindowLimiter(max_events=5, window_s=86400.0)
+    id_a, host_a = _relay_identity()
+    good = json.dumps(_signed_issue(id_a, _csr(host_a, [x509.DNSName(host_a)])))
+    with caplog.at_level("WARNING", logger="openix.relay"):
+        results = asyncio.run(_post_issues(relay, [(good, {})] * 7))
+    assert [status for status, _ in results] == [200] * 5 + [429, 429]
+    messages = [r.getMessage() for r in caplog.records]
+    assert sum("80%" in m for m in messages) == 1, messages
+    assert sum("ceiling reached" in m for m in messages) == 1, messages
 
 
 def test_relay_forged_signature_cannot_burn_another_installations_bucket() -> None:

@@ -266,6 +266,52 @@ class SlidingWindowLimiter:
         q.append(t)
         return True
 
+    def count(self, key: str, now: float | None = None) -> int:
+        """Events recorded for key inside the current window."""
+        t = time.monotonic() if now is None else now
+        return len(self._live(key, t))
+
+    def refund(self, key: str) -> None:
+        """Take back the most recent event for key (an attempt that did not consume anything)."""
+        q = self._buckets.get(key)
+        if q:
+            q.pop()
+
+    @property
+    def max_events(self) -> int:
+        return self._max
+
+
+class _CeilingWarnings:
+    """Log the global ceiling nearing (80 %) and being hit, each at most once per window."""
+
+    NEAR_FRACTION = 0.8
+
+    def __init__(self, window_s: float = DAY_S) -> None:
+        self._window = window_s
+        self._last: dict[str, float] = {}
+
+    def _due(self, kind: str) -> bool:
+        now = time.monotonic()
+        last = self._last.get(kind)
+        if last is not None and now - last < self._window:
+            return False
+        self._last[kind] = now
+        return True
+
+    def after_charge(self, used: int, limit: int) -> None:
+        if limit > 0 and used >= limit * self.NEAR_FRACTION and self._due("near"):
+            _LOGGER.warning(
+                "Global daily issuance at %d/%d (80%% or more of OPENIX_RATE_GLOBAL_DAY)", used, limit
+            )
+
+    def hit(self, limit: int) -> None:
+        if self._due("hit"):
+            _LOGGER.warning(
+                "Global daily issuance ceiling reached (%d); refusing new certificates until it frees up",
+                limit,
+            )
+
 
 class RelayState:
     """Holds ACME credentials, rate limiters, and HTTP client."""
@@ -425,6 +471,7 @@ def create_app(state: RelayState | None = None) -> web.Application:
     app["relay"] = relay
     app.on_startup.append(relay.startup)
     app.on_cleanup.append(relay.shutdown)
+    ceiling_warnings = _CeilingWarnings()
 
     async def handle_health(_request: web.Request) -> web.Response:
         return web.json_response(
@@ -471,14 +518,16 @@ def create_app(state: RelayState | None = None) -> web.Application:
         # The install and global buckets are only charged once the signature has proven the
         # caller owns the key (so nobody can burn another installation's bucket), and only when
         # every limit has room (so a request refused here spends nothing). No await separates
-        # the checks from the charges, so concurrent requests cannot interleave between them.
+        # the checks from the charges, so concurrent requests cannot interleave between them;
+        # charging before issuing (and refunding on failure below) keeps in-flight requests from
+        # overshooting the limits, while an upstream failure still spends nothing.
         if not relay.install_limiter.has_capacity(install_id):
             return web.json_response(
                 {"error": "Daily issuance limit reached for this installation"},
                 status=429,
             )
         if not relay.global_limiter.has_capacity("all"):
-            _LOGGER.warning("Global daily issuance ceiling reached; refusing %s", hostname)
+            ceiling_warnings.hit(relay.global_limiter.max_events)
             return web.json_response(
                 {"error": "Relay is busy; try again later"},
                 status=429,
@@ -486,8 +535,10 @@ def create_app(state: RelayState | None = None) -> web.Application:
         relay.install_limiter.allow(install_id)
         relay.global_limiter.allow("all")
 
+        issued = False
         try:
             result = await relay.issue(hostname, csr_der)
+            issued = True
         except AcmeError as err:
             _LOGGER.warning("Issuance failed for %s: %s", hostname, err)
             return web.json_response({"error": str(err)}, status=502)
@@ -497,7 +548,13 @@ def create_app(state: RelayState | None = None) -> web.Application:
         except Exception as err:  # noqa: BLE001
             _LOGGER.exception("Unexpected issuance error for %s", hostname)
             return web.json_response({"error": "Internal issuance error"}, status=500)
+        finally:
+            if not issued:
+                # Upstream outages and failed orders must not eat the day's budget.
+                relay.install_limiter.refund(install_id)
+                relay.global_limiter.refund("all")
 
+        ceiling_warnings.after_charge(relay.global_limiter.count("all"), relay.global_limiter.max_events)
         _LOGGER.info("Issued Amazon Root CA 1 cert for %s (expires %s)", hostname, result["not_after"])
         return web.json_response(result, status=200)
 

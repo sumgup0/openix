@@ -43,6 +43,10 @@ const UNPARSABLE_IP_KEY = "unparsable";
 // isolate has its own copy, so these limits are per isolate, not global (pair them with
 // Cloudflare Rate Limiting Rules in the dashboard, or bind KV).
 const memoryBuckets = { ip: new Map(), install: new Map(), global: new Map() };
+// UTC day of the last near-ceiling / ceiling-hit warning, so each is logged once per day per
+// isolate (best effort: every isolate keeps its own copy).
+const ceilingWarned = { near: -1, hit: -1 };
+const CEILING_WARN_FRACTION = 0.8;
 
 // ---------------------------------------------------------------------------
 // Encoding & Crypto Helpers
@@ -859,10 +863,11 @@ export default {
       }
 
       // Only verified requests touch the shared (KV) counters. The per-IP KV bucket is the
-      // cross-isolate version of the throttle above. The install and global buckets are only
-      // charged once the signature has proven the caller owns the key (so nobody can burn
-      // another installation's bucket), and only when every limit has room (so a request
-      // refused here spends nothing).
+      // cross-isolate version of the throttle above and is charged now; the install and global
+      // buckets are checked now but charged only after a successful issuance, so a forged
+      // request cannot burn another installation's allowance, and an upstream outage or failed
+      // order does not eat the day's budget. Check-then-charge-later means requests in flight
+      // at the same moment can each pass the check, so the limits can overshoot slightly.
       const shared = env.OPENIX_RATE_KV ? resilientKvCounters(env.OPENIX_RATE_KV) : memory;
       if (env.OPENIX_RATE_KV) {
         if ((await shared.count("ip", ipKey)) >= limits.perIp) {
@@ -873,19 +878,33 @@ export default {
       if ((await shared.count("install", verified.installId)) >= limits.perInstall) {
         return jsonResp({ error: "Daily issuance limit reached for this installation" }, 429);
       }
-      if ((await shared.count("global", "all")) >= limits.global) {
-        console.warn(`[openix-relay] global daily issuance ceiling reached; refusing ${verified.hostname}`);
+      const day = Math.floor(Date.now() / DAY_MS);
+      const globalUsed = await shared.count("global", "all");
+      if (globalUsed >= limits.global) {
+        if (ceilingWarned.hit !== day) {
+          ceilingWarned.hit = day;
+          console.warn(
+            `[openix-relay] global daily issuance ceiling reached (${limits.global}); refusing new certificates until it frees up`
+          );
+        }
         return jsonResp({ error: "Relay is busy; try again later" }, 429);
       }
-      await shared.add("install", verified.installId);
-      await shared.add("global", "all");
 
+      let issued;
       try {
-        const issued = await issueViaAcme(env, verified.hostname, verified.csrDer);
-        return jsonResp(issued, 200);
+        issued = await issueViaAcme(env, verified.hostname, verified.csrDer);
       } catch (err) {
         return jsonResp({ error: err.message }, 502);
       }
+      await shared.add("install", verified.installId);
+      await shared.add("global", "all");
+      if (globalUsed + 1 >= limits.global * CEILING_WARN_FRACTION && ceilingWarned.near !== day) {
+        ceilingWarned.near = day;
+        console.warn(
+          `[openix-relay] global daily issuance at ${globalUsed + 1}/${limits.global} (80% or more of OPENIX_RATE_GLOBAL_DAY)`
+        );
+      }
+      return jsonResp(issued, 200);
     }
 
     return jsonResp({ error: "Not found" }, 404);
