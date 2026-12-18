@@ -296,9 +296,7 @@ class OpenixHub:
             on_device_update=self._on_device_update,
             on_pairing_device_connected=self._on_pairing_device_connected,
             on_power_outage_boot=self._on_power_outage_boot,
-            # A purifier the broker does not know yet may only join while the pairing window
-            # is open; a removed purifier cannot silently re-add itself with its old certificate.
-            allow_new_device=lambda: self.pairing_active,
+            allow_new_device=self._new_device_allowed,
         )
         self.auth_server = OpenixAuthServer(
             self.cert_store,
@@ -342,6 +340,15 @@ class OpenixHub:
     @property
     def pairing_active(self) -> bool:
         return self.auth_server.is_running
+
+    def _new_device_allowed(self, mac: str) -> bool:
+        """Whether an unknown purifier with this certificate MAC may join the broker.
+
+        Only a certificate issued in the pairing window that is open now qualifies, so a removed
+        purifier cannot re-add itself with its old certificate (not even while a window is
+        open): it has to be paired again.
+        """
+        return self.pairing_active and _normalize_mac(mac) in self._pairing_issued_macs
 
     def seed_device(
         self,

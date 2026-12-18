@@ -13,7 +13,8 @@ from openix_harness import DEVICE_ID, FakePurifier, wait_for
 async def test_connected_purifier_creates_entities_with_its_reported_state(
     hass: HomeAssistant, config_entry, hub, purifier: FakePurifier, entities
 ) -> None:
-    await hub.async_start_pairing()  # a new purifier only joins through a pairing window
+    await hub.async_start_pairing()  # a new purifier only joins when paired in the window
+    await purifier.provision(hub.auth_port)
     await purifier.connect()
     await purifier.report(
         A02="1", A03="02", A04="03", A07="1", S07="02", S08="42", S14="7", A21="1620"
