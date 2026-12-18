@@ -477,13 +477,13 @@ for (const junk of ["", "unknown", "1.2.3.256", "1::2::3", "1:2:3:4:5:6:7:8:9", 
 }
 
 // ---------------------------------------------------------------------------
-// Install-id length (R3): configurable 12..64 hex, fail closed, aligned with server.py
+// Install-id length (R3): configurable 12..61 hex, fail closed, aligned with server.py
 // ---------------------------------------------------------------------------
 
 // 17. The Worker and the Python relay derive the same hostname for every allowed length
 {
   const relayDir = fileURLToPath(new URL("..", import.meta.url));
-  const lengths = [12, 13, 32, 63, 64];
+  const lengths = [12, 13, 32, 61];
   const python = JSON.parse(
     execFileSync("python3", [
       "-c",
@@ -520,13 +520,35 @@ print(json.dumps({n: derive_hostname(raw, "ox.15ch.uk", hex_len=n) for n in ${JS
   const label = (await res.json()).hostname.split(".")[0];
   assert.equal(label.length, 2 + 32);
   assert.ok(label.startsWith(fixtures.expected_host.split(".")[0]));
-  for (const junk of ["11", "65", "0", "32.0", "abc"]) {
+  for (const junk of ["11", "62", "64", "0", "32.0", "abc"]) {
     const env = { ...ISSUE_ENV, OPENIX_INSTALL_ID_HEX_LEN: junk };
     const h = await worker.fetch(hostnameReq(), env);
     assert.equal(h.status, 500, `hostname with ${junk}`);
     const i = await worker.fetch(issueRequest(fixtures.good, "203.0.113.90"), env);
     assert.equal(i.status, 500, `issue with ${junk}`);
   }
+}
+
+// 18b. Hostnames that would not fit the CSR Common Name (64 chars) fail closed on both routes
+{
+  const base = "relay.example-operator.example"; // u- + 32 hex + . + 30 chars = 65
+  const env = { ...ISSUE_ENV, OPENIX_BASE_DOMAIN: base, OPENIX_INSTALL_ID_HEX_LEN: "32" };
+  const req = () =>
+    new Request("https://openix.15ch.uk/v1/hostname", {
+      method: "POST",
+      body: JSON.stringify({ public_key_b64: fixtures.raw_pub_b64 }),
+    });
+  let res;
+  const errors = await capture("error", async () => {
+    res = await worker.fetch(req(), env);
+  });
+  assert.equal(res.status, 500);
+  assert.ok(errors.some((e) => /OPENIX_INSTALL_ID_HEX_LEN/.test(e) && /OPENIX_BASE_DOMAIN/.test(e)), errors.join("\n"));
+  await capture("error", async () => {
+    assert.equal((await worker.fetch(issueRequest(fixtures.good, "203.0.113.91"), env)).status, 500);
+  });
+  const fits = await worker.fetch(req(), { ...env, OPENIX_INSTALL_ID_HEX_LEN: "31" });
+  assert.equal(fits.status, 200, "exactly 64 characters is allowed");
 }
 
 // 19. verifySignedIssueRequest binds the CSR to the configured length

@@ -5,7 +5,7 @@ Architecture:
   RSA-2048 TLS broker private key locally. Private keys NEVER leave the user's HA.
 - The user's assigned broker hostname is cryptographically derived from their
   Ed25519 public key:  u-<sha256(pubkey)[:n]>.<OPENIX_BASE_DOMAIN>
-  (e.g. u-a1b2c3d4e5f6.ox.15ch.uk), n = OPENIX_INSTALL_ID_HEX_LEN (default 12).
+  (e.g. u-a1b2c3d4e5f6.ox.15ch.uk), n = OPENIX_INSTALL_ID_HEX_LEN (12..61, default 12).
 - Because the hostname is bound to the caller's public key, no user database is
   required and no other installation can claim or renew that hostname.
 - The relay verifies the Ed25519 signature, verifies the CSR is RSA-2048 for ONLY
@@ -61,7 +61,10 @@ DAY_S = 86400.0
 # (forcing them to pair their purifiers again).
 DEFAULT_INSTALL_ID_HEX_LEN = 12
 MIN_INSTALL_ID_HEX_LEN = 12
-MAX_INSTALL_ID_HEX_LEN = 64
+# "u-" + 61 hex is 63 characters, the DNS label limit.
+MAX_INSTALL_ID_HEX_LEN = 61
+# The client puts the hostname in its CSR Common Name, which X.509 caps at 64 characters.
+MAX_HOSTNAME_FOR_CN = 64
 # Default ceiling on certificates the whole relay requests from the operator's ACME account per
 # day. Per-install keys are free to generate, so only this bounds how much of the account's
 # issuance quota one bad day can burn. 500/day is 100x the per-install limit and covers ~15,000
@@ -92,6 +95,17 @@ def _install_id_hex_len_from_env() -> int:
             f"{MAX_INSTALL_ID_HEX_LEN} (got {raw!r})"
         )
     return int(raw)
+
+
+def _check_hostname_fits_cn(base_domain: str, hex_len: int) -> None:
+    """Fail at startup if every issued hostname would be too long for the client's CSR CN."""
+    length = len("u-") + hex_len + 1 + len(base_domain)
+    if length > MAX_HOSTNAME_FOR_CN:
+        raise ValueError(
+            f"OPENIX_INSTALL_ID_HEX_LEN={hex_len} with OPENIX_BASE_DOMAIN={base_domain!r} gives "
+            f"{length}-character hostnames, but the CSR Common Name allows at most "
+            f"{MAX_HOSTNAME_FOR_CN}; lower OPENIX_INSTALL_ID_HEX_LEN or use a shorter base domain"
+        )
 
 
 def _install_id(raw_pubkey: bytes, hex_len: int) -> str:
@@ -341,6 +355,7 @@ class RelayState:
     def __init__(self) -> None:
         self.base_domain = os.environ.get("OPENIX_BASE_DOMAIN", "ox.15ch.uk").strip(".").lower()
         self.install_id_hex_len = _install_id_hex_len_from_env()
+        _check_hostname_fits_cn(self.base_domain, self.install_id_hex_len)
         self.directory_url = os.environ.get("OPENIX_ACME_DIRECTORY", "").strip()
         self.eab_kid = os.environ.get("OPENIX_ACME_EAB_KID", "").strip() or None
         self.eab_hmac = os.environ.get("OPENIX_ACME_EAB_HMAC", "").strip() or None

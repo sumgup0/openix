@@ -171,13 +171,13 @@ def test_relay_stateless_hostname_and_signed_csr_verification() -> None:
         verify_signed_csr(pub_b64, ts - 1000, csr_pem, sig_b64, "ox.15ch.uk")
 
 
-def test_relay_install_id_length_is_configurable_from_12_to_64(
+def test_relay_install_id_length_is_configurable_from_12_to_61(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     raw = bytes(range(32))
     digest = hashlib.sha256(raw).hexdigest()
     assert derive_hostname(raw, "ox.15ch.uk") == f"u-{digest[:12]}.ox.15ch.uk"  # unset: unchanged
-    for n in (12, 13, 32, 64):
+    for n in (12, 13, 32, 61):
         assert derive_hostname(raw, "ox.15ch.uk", hex_len=n) == f"u-{digest[:n]}.ox.15ch.uk"
 
     monkeypatch.setenv("OPENIX_DATA_DIR", str(tmp_path))
@@ -185,10 +185,25 @@ def test_relay_install_id_length_is_configurable_from_12_to_64(
     assert RelayState().install_id_hex_len == 12  # existing deployments are never silently re-keyed
     monkeypatch.setenv("OPENIX_INSTALL_ID_HEX_LEN", "32")
     assert RelayState().install_id_hex_len == 32
-    for junk in ("11", "65", "0", "32.0", "abc"):
+    # 62+ hex would make "u-<hex>" longer than the 63-character DNS label limit.
+    for junk in ("11", "62", "64", "0", "32.0", "abc"):
         monkeypatch.setenv("OPENIX_INSTALL_ID_HEX_LEN", junk)
         with pytest.raises(ValueError, match="OPENIX_INSTALL_ID_HEX_LEN"):
             RelayState()
+
+
+def test_relay_refuses_to_start_when_hostnames_would_not_fit_a_csr_common_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The client puts the hostname in the CSR CN, which X.509 caps at 64 characters."""
+    monkeypatch.setenv("OPENIX_DATA_DIR", str(tmp_path))
+    base = "relay.example-operator.example"  # 30 chars: u- + 32 hex + . + 30 = 65
+    monkeypatch.setenv("OPENIX_BASE_DOMAIN", base)
+    monkeypatch.setenv("OPENIX_INSTALL_ID_HEX_LEN", "32")
+    with pytest.raises(ValueError, match="OPENIX_INSTALL_ID_HEX_LEN.*OPENIX_BASE_DOMAIN"):
+        RelayState()
+    monkeypatch.setenv("OPENIX_INSTALL_ID_HEX_LEN", "31")  # exactly 64: allowed
+    assert RelayState().install_id_hex_len == 31
 
 
 def test_relay_verifies_csrs_for_the_configured_install_id_length() -> None:

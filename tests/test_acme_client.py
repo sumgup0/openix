@@ -706,10 +706,10 @@ def _digest(id_key: ed25519.Ed25519PrivateKey) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-# Issuance is exercised up to 40 hex: past ~50 the hostname no longer fits an X.509 CN (64 chars),
-# and past 61 the "u-<hex>" label exceeds the 63-character DNS label limit.
+# Issuance is exercised up to 40 hex: past ~50 (with this base domain) the hostname no longer fits
+# an X.509 CN (64 chars), which the relays refuse to be configured for.
 @pytest.mark.parametrize("hex_len", [12, 13, 32, 40])
-def test_relay_may_choose_any_install_id_length_from_12_to_64(pki: TestPKI, hex_len: int) -> None:
+def test_relay_may_choose_any_install_id_length_from_12_to_61(pki: TestPKI, hex_len: int) -> None:
     """Operators can lengthen the hostname binding; the client still checks it against its own key."""
     id_key = ed25519.Ed25519PrivateKey.generate()
     host = f"u-{_digest(id_key)[:hex_len]}.ox.test"
@@ -730,8 +730,9 @@ def test_relay_may_choose_any_install_id_length_from_12_to_64(pki: TestPKI, hex_
         lambda digest: f"u-{'0' * 32}",  # right length, not our key
         lambda digest: f"u-{digest[:31]}{'f' if digest[31] != 'f' else '0'}",  # last hex digit wrong
         lambda digest: f"u-{digest[:32]}x",  # not hex
+        lambda digest: f"u-{digest[:62]}",  # longer than the 61-hex ceiling
     ],
-    ids=["too-short", "foreign-32", "one-digit-off", "not-hex"],
+    ids=["too-short", "foreign-32", "one-digit-off", "not-hex", "too-long"],
 )
 def test_relay_hostname_of_any_length_must_be_a_prefix_of_our_key_digest(pki: TestPKI, label_for: Any) -> None:
     id_key = ed25519.Ed25519PrivateKey.generate()

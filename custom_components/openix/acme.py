@@ -92,10 +92,10 @@ def build_rsa_csr(server_key: rsa.RSAPrivateKey, hostname: str) -> x509.Certific
 
 
 # The relay operator picks how many hex digits of sha256(pubkey) go into the hostname label
-# (OPENIX_INSTALL_ID_HEX_LEN, 12..64; 12 for deployments that predate the setting). The client
+# (OPENIX_INSTALL_ID_HEX_LEN, 12..61; 12 by default). The client
 # accepts any length in that range and still requires the label to be a prefix of its own digest.
 RELAY_INSTALL_ID_HEX_LEN_MIN = 12
-RELAY_INSTALL_ID_HEX_LEN_MAX = 64
+RELAY_INSTALL_ID_HEX_LEN_MAX = 61  # "u-" + 61 hex = 63, the DNS label limit
 _RELAY_LABEL_RE = re.compile(r"u-([0-9a-f]+)")
 _DNS_LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
