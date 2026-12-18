@@ -707,6 +707,11 @@ def test_pair_status_events_carry_the_stage_for_the_page_checklist() -> None:
     assert "AA" not in resp.text  # the purifier's MAC never leaves the hub
 
 
+def _page_request(hub, *, host: str = "ha.local:8123", scheme: str = "http"):
+    req = _view_request(hub)
+    return req.clone(headers={"Host": host}, scheme=scheme)
+
+
 def test_pair_status_masks_purifier_macs_and_lan_addresses_in_event_messages() -> None:
     import asyncio
 
@@ -743,3 +748,40 @@ def test_pair_status_masks_purifier_macs_and_lan_addresses_in_event_messages() -
     assert [e["stage"] for e in body["events"]] == ["token", "", "mqtt_connected"]
     assert body["newly_paired_count"] == 1
 
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        'ha.local";touch /tmp/pwned;"',
+        "ha.local$(id)",
+        "ha.local:8123/x' ; rm -rf ~ ; '",
+        "ha.local`id`",
+        "ha.local;calc",
+        "ha local",
+    ],
+)
+def test_pair_page_refuses_to_build_commands_from_an_unsafe_host_header(host: str) -> None:
+    import asyncio
+
+    resp = asyncio.run(OpenixPairPageView().get(_page_request(_fake_hub([], []), host=host)))
+    assert resp.status == 400
+    assert "/openix/pair.py" not in resp.text and "/openix/pair.ps1" not in resp.text
+
+
+@pytest.mark.parametrize("host", ["ha.local:8123", "homeassistant", "192.168.1.10:8123", "[fd00::10]:8123", "ha.example.com"])
+def test_pair_page_accepts_ordinary_host_headers(host: str) -> None:
+    import asyncio
+
+    resp = asyncio.run(OpenixPairPageView().get(_page_request(_fake_hub([], []), host=host)))
+    assert resp.status == 200
+    assert f"http://{host}/openix/pair.py" in resp.text
+
+
+def test_pair_commands_single_quote_the_url_for_the_shell() -> None:
+    mac, win = pair_commands("http://ha.local:8123")
+    assert "curl -fsSL 'http://ha.local:8123/openix/pair.py' -o" in mac
+    assert "irm 'http://ha.local:8123/openix/pair.ps1' -OutFile" in win
+    # A quote inside the URL cannot end the literal early.
+    mac, win = pair_commands("http://h'x")
+    assert "'http://h'\\''x/openix/pair.py'" in mac
+    assert "'http://h''x/openix/pair.ps1'" in win

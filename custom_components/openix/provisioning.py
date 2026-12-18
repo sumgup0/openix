@@ -68,12 +68,42 @@ def pair_commands(ha_base: str) -> tuple[str, str]:
     Returns (mac_linux_command, windows_powershell_command).
     """
     base = ha_base.rstrip("/")
-    mac = f'f="${{TMPDIR:-/tmp}}/openix_pair.py"; curl -fsSL {base}{PAIR_SCRIPT_PATH} -o "$f" && python3 "$f"'
+    # The URL is always a single-quoted literal, so nothing in it can end the argument or expand.
+    script_url = _sh_single_quoted(f"{base}{PAIR_SCRIPT_PATH}")
+    ps1_url = _ps_single_quoted(f"{base}{PAIR_PS1_PATH}")
+    mac = f'f="${{TMPDIR:-/tmp}}/openix_pair.py"; curl -fsSL {script_url} -o "$f" && python3 "$f"'
     win = (
-        f'$f="$env:TEMP\\openix_pair.ps1"; irm {base}{PAIR_PS1_PATH} -OutFile $f; '
+        f"$f=\"$env:TEMP\\openix_pair.ps1\"; irm '{ps1_url}' -OutFile $f; "
         "powershell -NoProfile -ExecutionPolicy Bypass -File $f"
     )
     return mac, win
+
+
+def _sh_single_quoted(value: str) -> str:
+    """Quote for a POSIX shell: a single-quoted literal, with each ' written as '\\''."""
+    return "'" + value.replace("'", "'\\''") + "'"
+
+
+# The pair page builds its commands from the Host header the visitor sent. A real browser only
+# sends a hostname, IPv4 or bracketed IPv6 plus an optional port; anything else (quotes, $, `,
+# ;, spaces) has no business in a copy-paste shell command, so the page refuses to render it.
+_HOST_LABEL = r"[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?"
+_SAFE_HOST_RE = re.compile(
+    rf"(?:{_HOST_LABEL}(?:\.{_HOST_LABEL})*\.?|\[(?P<ipv6>[0-9A-Fa-f:.]+)\])(?::[0-9]{{1,5}})?"
+)
+
+
+def is_safe_host(host: str) -> bool:
+    """True if a Host header is a plain hostname/IPv4/[IPv6] with an optional port."""
+    match = _SAFE_HOST_RE.fullmatch(host)
+    if match is None:
+        return False
+    if match.group("ipv6") is not None:
+        try:
+            ipaddress.IPv6Address(match.group("ipv6"))
+        except ValueError:
+            return False
+    return True
 
 
 def render_pair_script(
@@ -1380,6 +1410,15 @@ class OpenixPairPageView(HomeAssistantView):
             )
 
         # Use the address the visitor reached us on, so the copy-paste commands work on their LAN.
+        if not is_safe_host(request.host):
+            return web.Response(
+                text="Openix cannot build the pairing commands from the address this page was opened with. "
+                "Open Home Assistant by its usual address (for example http://homeassistant.local:8123) "
+                "and go to /openix/pair again.",
+                status=400,
+                content_type="text/plain",
+                headers=_NO_STORE,
+            )
         ha_base = f"{request.scheme}://{request.host}"
         mac_cmd, win_cmd = pair_commands(ha_base)
         broker_host = html.escape(hub.cert_store.broker_host or "(not configured)")
