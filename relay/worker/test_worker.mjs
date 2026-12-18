@@ -6,6 +6,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import worker, {
   deriveHostname,
   issueViaAcme,
@@ -417,4 +418,63 @@ for (const junk of ["", "unknown", "1.2.3.256", "1::2::3", "1:2:3:4:5:6:7:8:9", 
   assert.equal(rateKeyForIp(junk), "unparsable", junk);
 }
 
-console.log("[OK] All 19 Cloudflare Worker relay crypto, CSR, body-cap, ACME timeout and rate-limit tests passed!");
+// ---------------------------------------------------------------------------
+// Install-id length (R3): configurable 12..64 hex, fail closed, aligned with server.py
+// ---------------------------------------------------------------------------
+
+// 17. The Worker and the Python relay derive the same hostname for every allowed length
+{
+  const relayDir = fileURLToPath(new URL("..", import.meta.url));
+  const lengths = [12, 13, 32, 63, 64];
+  const python = JSON.parse(
+    execFileSync("python3", [
+      "-c",
+      `
+import base64, json, sys
+sys.path.insert(0, sys.argv[1])
+from server import derive_hostname
+raw = base64.urlsafe_b64decode(sys.argv[2] + "=" * (-len(sys.argv[2]) % 4))
+print(json.dumps({n: derive_hostname(raw, "ox.15ch.uk", hex_len=n) for n in ${JSON.stringify(lengths)}}))
+`,
+      relayDir,
+      fixtures.raw_pub_b64,
+    ]).toString("utf8")
+  );
+  const raw = new Uint8Array(Buffer.from(fixtures.raw_pub_b64, "base64url"));
+  for (const n of lengths) {
+    const { hostname, installId } = await deriveHostname(raw, "ox.15ch.uk", n);
+    assert.equal(hostname, python[n], `hex length ${n}`);
+    assert.equal(installId.length, n);
+  }
+  assert.equal((await deriveHostname(raw, "ox.15ch.uk")).hostname, fixtures.expected_host);
+}
+
+// 18. OPENIX_INSTALL_ID_HEX_LEN drives /v1/hostname; malformed values fail closed on both routes
+{
+  const hostnameReq = () =>
+    new Request("https://openix.15ch.uk/v1/hostname", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ public_key_b64: fixtures.raw_pub_b64 }),
+    });
+  const res = await worker.fetch(hostnameReq(), { OPENIX_BASE_DOMAIN: "ox.15ch.uk", OPENIX_INSTALL_ID_HEX_LEN: "32" });
+  assert.equal(res.status, 200);
+  const label = (await res.json()).hostname.split(".")[0];
+  assert.equal(label.length, 2 + 32);
+  assert.ok(label.startsWith(fixtures.expected_host.split(".")[0]));
+  for (const junk of ["11", "65", "0", "32.0", "abc"]) {
+    const env = { ...ISSUE_ENV, OPENIX_INSTALL_ID_HEX_LEN: junk };
+    const h = await worker.fetch(hostnameReq(), env);
+    assert.equal(h.status, 500, `hostname with ${junk}`);
+    const i = await worker.fetch(issueRequest(fixtures.good, "203.0.113.90"), env);
+    assert.equal(i.status, 500, `issue with ${junk}`);
+  }
+}
+
+// 19. verifySignedIssueRequest binds the CSR to the configured length
+await assert.rejects(
+  () => verifySignedIssueRequest(fixtures.good, "ox.15ch.uk", Date.now() / 1000, 32),
+  /SAN must contain only|must match/
+);
+
+console.log("[OK] All 22 Cloudflare Worker relay crypto, CSR, body-cap, ACME timeout, rate-limit and install-id tests passed!");

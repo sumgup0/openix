@@ -171,6 +171,57 @@ def test_relay_stateless_hostname_and_signed_csr_verification() -> None:
         verify_signed_csr(pub_b64, ts - 1000, csr_pem, sig_b64, "ox.15ch.uk")
 
 
+def test_relay_install_id_length_is_configurable_from_12_to_64(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    raw = bytes(range(32))
+    digest = hashlib.sha256(raw).hexdigest()
+    assert derive_hostname(raw, "ox.15ch.uk") == f"u-{digest[:12]}.ox.15ch.uk"  # unset: unchanged
+    for n in (12, 13, 32, 64):
+        assert derive_hostname(raw, "ox.15ch.uk", hex_len=n) == f"u-{digest[:n]}.ox.15ch.uk"
+
+    monkeypatch.setenv("OPENIX_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("OPENIX_INSTALL_ID_HEX_LEN", raising=False)
+    assert RelayState().install_id_hex_len == 12  # existing deployments are never silently re-keyed
+    monkeypatch.setenv("OPENIX_INSTALL_ID_HEX_LEN", "32")
+    assert RelayState().install_id_hex_len == 32
+    for junk in ("11", "65", "0", "32.0", "abc"):
+        monkeypatch.setenv("OPENIX_INSTALL_ID_HEX_LEN", junk)
+        with pytest.raises(ValueError, match="OPENIX_INSTALL_ID_HEX_LEN"):
+            RelayState()
+
+
+def test_relay_verifies_csrs_for_the_configured_install_id_length() -> None:
+    id_key = ed25519.Ed25519PrivateKey.generate()
+    raw_pub = id_key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    host = derive_hostname(raw_pub, "ox.15ch.uk", hex_len=32)
+    body = _signed_issue(id_key, _csr(host, [x509.DNSName(host)]))
+    got_host, _der, install_id = verify_signed_csr(**body, base_domain="ox.15ch.uk", install_id_hex_len=32)
+    assert got_host == host and len(install_id) == 32
+    # A CSR for the short name no longer matches once the operator lengthened the binding.
+    short = derive_hostname(raw_pub, "ox.15ch.uk")
+    with pytest.raises(ValueError, match="SAN must contain only"):
+        verify_signed_csr(
+            **_signed_issue(id_key, _csr(short, [x509.DNSName(short)])),
+            base_domain="ox.15ch.uk",
+            install_id_hex_len=32,
+        )
+
+
+def test_relay_hostname_endpoint_uses_the_configured_install_id_length() -> None:
+    relay = _StubRelay()
+    relay.install_id_hex_len = 32
+    raw = bytes(range(32))
+
+    async def go() -> dict:
+        async with TestClient(TestServer(create_app(relay))) as client:  # type: ignore[arg-type]
+            resp = await client.post("/v1/hostname", json={"public_key_b64": b64u(raw)})
+            assert resp.status == 200
+            return await resp.json()
+
+    assert asyncio.run(go())["hostname"] == f"u-{hashlib.sha256(raw).hexdigest()[:32]}.ox.15ch.uk"
+
+
 def test_relay_rate_limiter() -> None:
     lim = SlidingWindowLimiter(max_events=2, window_s=10.0)
     assert lim.allow("k1", now=100.0) is True
@@ -498,6 +549,7 @@ class _StubRelay:
     directory_url = "https://acme.invalid/directory"
     trusted_proxies = {"127.0.0.1"}
     client_ip_header = ""
+    install_id_hex_len = 12
     _account_url = "https://acme.invalid/acct/1"
 
     def __init__(self, issue_error: BaseException | None = None) -> None:

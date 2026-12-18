@@ -315,7 +315,7 @@ Want to run your own zero-AWS relay for family or friends on your own domain? Tw
 - **Cloudflare Worker (`relay/worker/` — recommended):** Zero-dependency ES module running on Cloudflare's free tier (`$0/month`) with zero servers, zero open ports, and automatic custom-domain TLS (`wrangler.toml`).
 - **Docker Container (`relay/Dockerfile`):** Lightweight Python `aiohttp` container if you prefer self-hosting behind your own reverse proxy.
 
-In both deployments, each client's subdomain (`u-<sha256(pubkey)[:12]>.<base_domain>`) is cryptographically bound to its Ed25519 public key — no user database and no user private keys ever touch the relay.
+In both deployments, each client's subdomain (`u-<sha256(pubkey)[:n]>.<base_domain>`, `n` = `OPENIX_INSTALL_ID_HEX_LEN`: 32 in the shipped templates for new relays, 12 when unset so existing relays keep their users' hostnames) is cryptographically bound to its Ed25519 public key — no user database and no user private keys ever touch the relay.
 
 ---
 

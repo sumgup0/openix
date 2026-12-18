@@ -4,8 +4,8 @@ Architecture:
 - Each Home Assistant installation generates its own Ed25519 identity keypair and
   RSA-2048 TLS broker private key locally. Private keys NEVER leave the user's HA.
 - The user's assigned broker hostname is cryptographically derived from their
-  Ed25519 public key:  u-<sha256(pubkey)[:12]>.<OPENIX_BASE_DOMAIN>
-  (e.g. u-a1b2c3d4e5f6.ox.15ch.uk).
+  Ed25519 public key:  u-<sha256(pubkey)[:n]>.<OPENIX_BASE_DOMAIN>
+  (e.g. u-a1b2c3d4e5f6.ox.15ch.uk), n = OPENIX_INSTALL_ID_HEX_LEN (default 12).
 - Because the hostname is bound to the caller's public key, no user database is
   required and no other installation can claim or renew that hostname.
 - The relay verifies the Ed25519 signature, verifies the CSR is RSA-2048 for ONLY
@@ -54,6 +54,13 @@ _LOGGER = logging.getLogger("openix.relay")
 MAX_CLOCK_SKEW_S = 300
 MAX_CSR_BYTES = 16384
 DAY_S = 86400.0
+# Hex digits of sha256(pubkey) in the hostname label. 12 hex (48 bits) is within reach of a GPU
+# vanity-key search for a second preimage on one victim's name, so new deployments should use
+# 32; the code default stays 12 because changing it re-keys every existing user's hostname
+# (forcing them to pair their purifiers again).
+DEFAULT_INSTALL_ID_HEX_LEN = 12
+MIN_INSTALL_ID_HEX_LEN = 12
+MAX_INSTALL_ID_HEX_LEN = 64
 # Default ceiling on certificates the whole relay requests from the operator's ACME account per
 # day. Per-install keys are free to generate, so only this bounds how much of the account's
 # issuance quota one bad day can burn. 500/day is 100x the per-install limit and covers ~15,000
@@ -73,12 +80,32 @@ def _write_private_file(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
-def derive_hostname(raw_pubkey: bytes, base_domain: str) -> str:
-    """Deterministically bind a 32-byte Ed25519 public key to its subdomain."""
+def _install_id_hex_len_from_env() -> int:
+    """Read OPENIX_INSTALL_ID_HEX_LEN; anything but an integer in range fails startup."""
+    raw = os.environ.get("OPENIX_INSTALL_ID_HEX_LEN", "").strip()
+    if not raw:
+        return DEFAULT_INSTALL_ID_HEX_LEN
+    if not (raw.isascii() and raw.isdigit()) or not MIN_INSTALL_ID_HEX_LEN <= int(raw) <= MAX_INSTALL_ID_HEX_LEN:
+        raise ValueError(
+            f"OPENIX_INSTALL_ID_HEX_LEN must be an integer from {MIN_INSTALL_ID_HEX_LEN} to "
+            f"{MAX_INSTALL_ID_HEX_LEN} (got {raw!r})"
+        )
+    return int(raw)
+
+
+def _install_id(raw_pubkey: bytes, hex_len: int) -> str:
     if len(raw_pubkey) != 32:
         raise ValueError("Ed25519 public key must be 32 raw bytes")
-    install_id = hashlib.sha256(raw_pubkey).hexdigest()[:12]
-    return f"u-{install_id}.{base_domain.strip('.').lower()}"
+    if not MIN_INSTALL_ID_HEX_LEN <= hex_len <= MAX_INSTALL_ID_HEX_LEN:
+        raise ValueError(f"install id length must be {MIN_INSTALL_ID_HEX_LEN}..{MAX_INSTALL_ID_HEX_LEN}")
+    return hashlib.sha256(raw_pubkey).hexdigest()[:hex_len]
+
+
+def derive_hostname(
+    raw_pubkey: bytes, base_domain: str, hex_len: int = DEFAULT_INSTALL_ID_HEX_LEN
+) -> str:
+    """Deterministically bind a 32-byte Ed25519 public key to its subdomain."""
+    return f"u-{_install_id(raw_pubkey, hex_len)}.{base_domain.strip('.').lower()}"
 
 
 def _env_count(name: str, default: int) -> int:
@@ -158,6 +185,7 @@ def verify_signed_csr(
     base_domain: str,
     *,
     now: float | None = None,
+    install_id_hex_len: int = DEFAULT_INSTALL_ID_HEX_LEN,
 ) -> tuple[str, bytes, str]:
     """Validate an incoming /v1/issue request.
 
@@ -199,7 +227,7 @@ def verify_signed_csr(
     except (InvalidSignature, ValueError) as err:
         raise ValueError("Invalid Ed25519 request signature") from err
 
-    expected_host = derive_hostname(raw_pub, base_domain)
+    expected_host = derive_hostname(raw_pub, base_domain, install_id_hex_len)
 
     # Enforce strict SAN match: exactly one DNSName equal to expected_host, no IP SANs
     try:
@@ -219,8 +247,7 @@ def verify_signed_csr(
     if any(str(cn.value).lower() != expected_host for cn in cns):
         raise ValueError(f"CSR Common Name must match {expected_host}")
 
-    install_id = hashlib.sha256(raw_pub).hexdigest()[:12]
-    return expected_host, csr_der, install_id
+    return expected_host, csr_der, _install_id(raw_pub, install_id_hex_len)
 
 
 class SlidingWindowLimiter:
@@ -318,6 +345,7 @@ class RelayState:
 
     def __init__(self) -> None:
         self.base_domain = os.environ.get("OPENIX_BASE_DOMAIN", "ox.15ch.uk").strip(".").lower()
+        self.install_id_hex_len = _install_id_hex_len_from_env()
         self.directory_url = os.environ.get("OPENIX_ACME_DIRECTORY", "").strip()
         self.eab_kid = os.environ.get("OPENIX_ACME_EAB_KID", "").strip() or None
         self.eab_hmac = os.environ.get("OPENIX_ACME_EAB_HMAC", "").strip() or None
@@ -489,7 +517,7 @@ def create_app(state: RelayState | None = None) -> web.Application:
         try:
             body = await request.json()
             raw_pub = b64u_decode(str(body["public_key_b64"]))
-            hostname = derive_hostname(raw_pub, relay.base_domain)
+            hostname = derive_hostname(raw_pub, relay.base_domain, relay.install_id_hex_len)
         except Exception as err:  # noqa: BLE001
             return web.json_response({"error": f"Invalid request: {err}"}, status=400)
         return web.json_response({"hostname": hostname, "base_domain": relay.base_domain})
@@ -511,6 +539,7 @@ def create_app(state: RelayState | None = None) -> web.Application:
                 csr_pem=str(body["csr_pem"]),
                 signature_b64=str(body["signature_b64"]),
                 base_domain=relay.base_domain,
+                install_id_hex_len=relay.install_id_hex_len,
             )
         except (KeyError, TypeError, ValueError, OverflowError) as err:
             return web.json_response({"error": str(err)}, status=400)

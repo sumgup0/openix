@@ -10,6 +10,11 @@ routes = [
 
 [vars]
 OPENIX_BASE_DOMAIN = "ox.15ch.uk"
+# Hex digits of sha256(pubkey) in each user's hostname label (u-<hex>.<base domain>), 12..64.
+# 32 for NEW deployments: 12 hex (48 bits) is short enough for a GPU vanity-key search to forge
+# a second key for one victim's hostname. EXISTING deployments must keep 12 (or delete this
+# line): changing it changes every user's hostname and forces them to pair their purifiers again.
+OPENIX_INSTALL_ID_HEX_LEN = "32"
 OPENIX_RATE_PER_INSTALL_DAY = "5"
 OPENIX_RATE_PER_IP_DAY = "25"
 # Certificates the whole relay may request from the ACME account per day (0 pauses issuance).
