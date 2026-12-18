@@ -111,6 +111,8 @@ You need a **Mac, Windows or Linux computer with Wi-Fi** for about a minute per 
 4. Pick your home 2.4 GHz Wi-Fi (press Enter if it is the one offered) and type its password. The password goes straight from the computer to the purifier; Home Assistant never sees or stores it.
 5. That's it. The computer hops back to your home Wi-Fi on its own, the helper tells you when the purifier has reached Home Assistant (usually 20–35 seconds), and the Home Assistant screen moves on by itself so you can **name the purifier and pick its room**. Then pair another one or finish.
 
+> **Plain http:** if you open Home Assistant over `http://` (its default on a home network), the pairing page shows a warning: the command then downloads the helper over an unencrypted connection, so someone else on the same network could alter it before it runs and asks for your Wi-Fi password. Pair only on a network you trust, or open Home Assistant by its `https://` address. The warning describes the risk; it does not remove it.
+
 Hidden network, or the list does not show yours? Choose `0) My network is not listed` and enter the name and the router's MAC address. The purifier only supports 2.4 GHz Wi-Fi.
 
 > **Note on ports:** Openix automatically picks a free local mTLS MQTT port (default `8894`, well clear of Mosquitto's `1883`/`8883`/`8884`) and pre-checks both ports before setup finishes. During the temporary pairing window, Openix listens on TLS port `443` by default (configurable under **Configure → Pairing Port & Certificate Status**) and closes automatically once you finish pairing.
