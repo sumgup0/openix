@@ -63,6 +63,11 @@ If you self-host your own zero-AWS relay (default public relay: `https://openix.
   - `OPENIX_ACME_DIRECTORY` — your AWS ACM Public ACME directory URL (`PUBLIC`, `RSA_2048`, `Subdomains` enabled, `Wildcards` disabled)
   - `OPENIX_ACME_ACCOUNT_KEY_PEM` — PEM private key of your registered RSA-2048 ACME account
 - **Health check:** `GET https://<relay-domain>/health` returns `{"ok": true, "acme_configured": true, ...}`.
+- **Rate limits** (both relay implementations; a refused request returns HTTP 429):
+  - `OPENIX_RATE_PER_IP_DAY` (default `25`) per client address. IPv6 clients are counted per `/64`, because one subscriber usually holds a whole `/64`; IPv4-mapped IPv6 counts as the IPv4 address. This bucket is charged before the request is verified, which bounds the signature/CSR work one caller can cause.
+  - `OPENIX_RATE_PER_INSTALL_DAY` (default `5`) per installation key, charged only after the Ed25519 signature is verified, so nobody can use up another installation's allowance. Keys are free to generate, so this mainly stops a single installation looping.
+  - `OPENIX_RATE_GLOBAL_DAY` (default `500`) for the whole relay: the ceiling that protects the operator's ACME account quota. Requests rejected for any other reason never count against it. `0` pauses all issuance (the same meaning `0` has for the other two limits); a value that is not a non-negative integer is a configuration error (HTTP 500 from the Worker, startup failure for the Docker relay).
+  - Worker counters live in memory per isolate unless the optional `OPENIX_RATE_KV` KV namespace is bound (commented `[[kv_namespaces]]` stanza in `wrangler.toml`); with KV they are per-UTC-day counters shared by all isolates. KV is eventually consistent and has no atomic increment, so the limits are approximate rather than exact. Cloudflare Rate Limiting Rules in the dashboard remain a useful extra layer.
 - **Subdomain binding:** Each client derives `u-<sha256(ed25519_pubkey)[:12]>.<base_domain>` and signs every CSR request; private keys never leave Home Assistant.
 - **Cloudflare Free Universal SSL note:** Use a **1st-level** custom domain (e.g., `openix.example.com`) for the Worker HTTPS endpoint, as Cloudflare's free Universal SSL does not cover 2nd-level subdomains (`cert.ox.example.com`).
 

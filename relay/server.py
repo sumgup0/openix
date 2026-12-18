@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import ipaddress
 import json
 import logging
 import os
@@ -51,6 +52,15 @@ _LOGGER = logging.getLogger("openix.relay")
 
 MAX_CLOCK_SKEW_S = 300
 MAX_CSR_BYTES = 16384
+DAY_S = 86400.0
+# Default ceiling on certificates the whole relay requests from the operator's ACME account per
+# day. Per-install keys are free to generate, so only this bounds how much of the account's
+# issuance quota one bad day can burn. 500/day is 100x the per-install limit and covers ~15,000
+# installations renewing monthly; operators should keep it below their ACM account quota.
+DEFAULT_RATE_GLOBAL_DAY = 500
+# Every client address that cannot be parsed shares one bucket, so junk values cannot mint
+# fresh buckets.
+UNPARSABLE_IP_KEY = "unparsable"
 
 
 def _write_private_file(path: Path, text: str) -> None:
@@ -68,6 +78,38 @@ def derive_hostname(raw_pubkey: bytes, base_domain: str) -> str:
         raise ValueError("Ed25519 public key must be 32 raw bytes")
     install_id = hashlib.sha256(raw_pubkey).hexdigest()[:12]
     return f"u-{install_id}.{base_domain.strip('.').lower()}"
+
+
+def _env_count(name: str, default: int) -> int:
+    """Read a non-negative integer limit from the environment; fail at startup if malformed."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError as err:
+        raise ValueError(f"{name} must be a non-negative integer (got {raw!r})") from err
+    if value < 0:
+        raise ValueError(f"{name} must be a non-negative integer (got {raw!r})")
+    return value
+
+
+def _rate_key(ip: str) -> str:
+    """Bucket key for a client address.
+
+    IPv6 subscribers are routinely given a whole /64 (2^64 addresses), so keying on the full
+    address would give one caller unlimited buckets; the /64 is the smallest unit one subscriber
+    reliably controls. IPv4-mapped IPv6 is the IPv4 client itself.
+    """
+    try:
+        addr = ipaddress.ip_address(ip.strip())
+    except ValueError:
+        return UNPARSABLE_IP_KEY
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped is not None:
+            return str(addr.ipv4_mapped)
+        return str(ipaddress.IPv6Network((addr, 64), strict=False))
+    return str(addr)
 
 
 def verify_signed_csr(
@@ -163,8 +205,7 @@ class SlidingWindowLimiter:
             for k, _ in oldest[: len(self._buckets) - self._max_keys]:
                 del self._buckets[k]
 
-    def allow(self, key: str, now: float | None = None) -> bool:
-        t = time.monotonic() if now is None else now
+    def _live(self, key: str, t: float) -> deque[float]:
         cutoff = t - self._window
         self._ops += 1
         if self._ops % 256 == 0 or len(self._buckets) > self._max_keys:
@@ -172,6 +213,16 @@ class SlidingWindowLimiter:
         q = self._buckets[key]
         while q and q[0] < cutoff:
             q.popleft()
+        return q
+
+    def has_capacity(self, key: str, now: float | None = None) -> bool:
+        """Whether one more event fits, without recording it (check several limits, then charge)."""
+        t = time.monotonic() if now is None else now
+        return len(self._live(key, t)) < self._max
+
+    def allow(self, key: str, now: float | None = None) -> bool:
+        t = time.monotonic() if now is None else now
+        q = self._live(key, t)
         if len(q) >= self._max:
             return False
         q.append(t)
@@ -195,11 +246,16 @@ class RelayState:
 
         self.install_limiter = SlidingWindowLimiter(
             max_events=int(os.environ.get("OPENIX_RATE_PER_INSTALL_DAY", "5")),
-            window_s=86400.0,
+            window_s=DAY_S,
         )
         self.ip_limiter = SlidingWindowLimiter(
             max_events=int(os.environ.get("OPENIX_RATE_PER_IP_DAY", "25")),
-            window_s=86400.0,
+            window_s=DAY_S,
+        )
+        # 0 pauses all issuance, the same meaning 0 has for the per-IP and per-install limits.
+        self.global_limiter = SlidingWindowLimiter(
+            max_events=_env_count("OPENIX_RATE_GLOBAL_DAY", DEFAULT_RATE_GLOBAL_DAY),
+            window_s=DAY_S,
         )
         self.trusted_proxies = {
             p.strip()
@@ -345,7 +401,8 @@ def create_app(state: RelayState | None = None) -> web.Application:
             return web.json_response({"error": "Relay ACME backend not configured"}, status=503)
 
         ip = _client_ip(request, relay.trusted_proxies)
-        if not relay.ip_limiter.allow(ip):
+        # Charged before verification on purpose: it bounds signature/CSR work per caller.
+        if not relay.ip_limiter.allow(_rate_key(ip)):
             return web.json_response({"error": "Rate limit exceeded for IP"}, status=429)
 
         try:
@@ -360,11 +417,23 @@ def create_app(state: RelayState | None = None) -> web.Application:
         except (KeyError, TypeError, ValueError, OverflowError) as err:
             return web.json_response({"error": str(err)}, status=400)
 
-        if not relay.install_limiter.allow(install_id):
+        # The install and global buckets are only charged once the signature has proven the
+        # caller owns the key (so nobody can burn another installation's bucket), and only when
+        # every limit has room (so a request refused here spends nothing). No await separates
+        # the checks from the charges, so concurrent requests cannot interleave between them.
+        if not relay.install_limiter.has_capacity(install_id):
             return web.json_response(
                 {"error": "Daily issuance limit reached for this installation"},
                 status=429,
             )
+        if not relay.global_limiter.has_capacity("all"):
+            _LOGGER.warning("Global daily issuance ceiling reached; refusing %s", hostname)
+            return web.json_response(
+                {"error": "Relay is busy; try again later"},
+                status=429,
+            )
+        relay.install_limiter.allow(install_id)
+        relay.global_limiter.allow("all")
 
         try:
             result = await relay.issue(hostname, csr_der)
