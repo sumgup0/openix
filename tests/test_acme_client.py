@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta, timezone
@@ -690,6 +691,69 @@ def test_relay_rejects_a_hostname_that_does_not_match_the_key(pki: TestPKI) -> N
         relay_call(relay)
     assert exc.value.error_code == "relay_error"
     assert relay.issue_calls == 0  # never asks for a certificate under a name it did not derive
+
+
+def _relay_call_with_key(relay: FakeRelay, id_key: ed25519.Ed25519PrivateKey) -> IssuedCertResult:
+    async def go() -> IssuedCertResult:
+        async with relay_session(relay) as (session, base):
+            return await request_relay_certificate(session, base, id_key, server_key(), timeout_s=10.0)
+
+    return run(go())
+
+
+def _digest(id_key: ed25519.Ed25519PrivateKey) -> str:
+    raw = id_key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    return hashlib.sha256(raw).hexdigest()
+
+
+# Issuance is exercised up to 40 hex: past ~50 the hostname no longer fits an X.509 CN (64 chars),
+# and past 61 the "u-<hex>" label exceeds the 63-character DNS label limit.
+@pytest.mark.parametrize("hex_len", [12, 13, 32, 40])
+def test_relay_may_choose_any_install_id_length_from_12_to_64(pki: TestPKI, hex_len: int) -> None:
+    """Operators can lengthen the hostname binding; the client still checks it against its own key."""
+    id_key = ed25519.Ed25519PrivateKey.generate()
+    host = f"u-{_digest(id_key)[:hex_len]}.ox.test"
+    relay = FakeRelay(pki)
+    relay.hostname_override = ok_json({"hostname": host, "base_domain": "ox.test"})
+    relay.issue_override = lambda _request: web.json_response(
+        {"fullchain_pem": pki.issue(server_key().public_key(), host)}
+    )
+    assert _relay_call_with_key(relay, id_key).hostname == host
+    raw = bytes(32)
+    assert derive_relay_hostname(raw, "ox.test", hex_len) == f"u-{hashlib.sha256(raw).hexdigest()[:hex_len]}.ox.test"
+
+
+@pytest.mark.parametrize(
+    "label_for",
+    [
+        lambda digest: f"u-{digest[:11]}",  # shorter than the 12-hex floor
+        lambda digest: f"u-{'0' * 32}",  # right length, not our key
+        lambda digest: f"u-{digest[:31]}{'f' if digest[31] != 'f' else '0'}",  # last hex digit wrong
+        lambda digest: f"u-{digest[:32]}x",  # not hex
+    ],
+    ids=["too-short", "foreign-32", "one-digit-off", "not-hex"],
+)
+def test_relay_hostname_of_any_length_must_be_a_prefix_of_our_key_digest(pki: TestPKI, label_for: Any) -> None:
+    id_key = ed25519.Ed25519PrivateKey.generate()
+    relay = FakeRelay(pki)
+    relay.hostname_override = ok_json({"hostname": f"{label_for(_digest(id_key))}.ox.test", "base_domain": "ox.test"})
+    with pytest.raises(CertProvisionError) as exc:
+        _relay_call_with_key(relay, id_key)
+    assert exc.value.error_code == "relay_error"
+    assert relay.issue_calls == 0
+
+
+@pytest.mark.parametrize(
+    "hostname",
+    ["*.ox.test", "u-abc.ox.test/../x", "evil host.ox.test", "localhost", "u-abc..ox.test", "-u.ox.test", "a" * 64 + ".ox.test"],
+)
+def test_relay_hostname_without_base_domain_must_still_be_a_dns_name(pki: TestPKI, hostname: str) -> None:
+    relay = FakeRelay(pki)
+    relay.hostname_override = ok_json({"hostname": hostname})
+    with pytest.raises(CertProvisionError) as exc:
+        relay_call(relay)
+    assert exc.value.error_code == "relay_error"
+    assert relay.issue_calls == 0
 
 
 @pytest.mark.parametrize(

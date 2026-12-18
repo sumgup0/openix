@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
+import re
 import time
 from typing import Any
 
@@ -90,10 +91,25 @@ def build_rsa_csr(server_key: rsa.RSAPrivateKey, hostname: str) -> x509.Certific
     )
 
 
-def derive_relay_hostname(raw_pubkey: bytes, base_domain: str) -> str:
-    """Derive deterministic u-<12-hex>.<base_domain> from raw 32-byte Ed25519 pubkey."""
-    install_id = hashlib.sha256(raw_pubkey).hexdigest()[:12]
+# The relay operator picks how many hex digits of sha256(pubkey) go into the hostname label
+# (OPENIX_INSTALL_ID_HEX_LEN, 12..64; 12 for deployments that predate the setting). The client
+# accepts any length in that range and still requires the label to be a prefix of its own digest.
+RELAY_INSTALL_ID_HEX_LEN_MIN = 12
+RELAY_INSTALL_ID_HEX_LEN_MAX = 64
+_RELAY_LABEL_RE = re.compile(r"u-([0-9a-f]+)")
+_DNS_LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
+
+def derive_relay_hostname(raw_pubkey: bytes, base_domain: str, hex_len: int = 12) -> str:
+    """Derive deterministic u-<hex_len hex>.<base_domain> from raw 32-byte Ed25519 pubkey."""
+    install_id = hashlib.sha256(raw_pubkey).hexdigest()[:hex_len]
     return f"u-{install_id}.{base_domain.strip('.').lower()}"
+
+
+def _is_dns_hostname(host: str) -> bool:
+    """A multi-label LDH hostname (no wildcards, paths, spaces or empty labels)."""
+    labels = host.split(".")
+    return len(host) <= 253 and len(labels) >= 2 and all(_DNS_LABEL_RE.fullmatch(lbl) for lbl in labels)
 
 
 def validate_c545_chain(
@@ -271,8 +287,19 @@ async def request_relay_certificate(
         )
     hostname = str(info["hostname"]).strip().lower()
     base_domain = str(info.get("base_domain", "")).strip().lower()
+    if not _is_dns_hostname(hostname):
+        raise CertProvisionError(
+            f"Certificate relay at {base} returned an invalid hostname '{hostname[:100]}'",
+            error_code="relay_error",
+        )
     if base_domain:
-        expected = derive_relay_hostname(raw_pub, base_domain)
+        # The label length tells us which prefix of our digest the relay used; a label outside
+        # the allowed range is compared at the default length and so can never match.
+        label = _RELAY_LABEL_RE.fullmatch(hostname.split(".", 1)[0])
+        hex_len = len(label.group(1)) if label else RELAY_INSTALL_ID_HEX_LEN_MIN
+        if not RELAY_INSTALL_ID_HEX_LEN_MIN <= hex_len <= RELAY_INSTALL_ID_HEX_LEN_MAX:
+            hex_len = RELAY_INSTALL_ID_HEX_LEN_MIN
+        expected = derive_relay_hostname(raw_pub, base_domain, hex_len)
         if hostname != expected:
             raise CertProvisionError(
                 f"Relay returned unexpected hostname '{hostname}' (expected '{expected}')",

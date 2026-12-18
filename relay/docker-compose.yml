@@ -10,6 +10,11 @@ services:
       - "127.0.0.1:8088:8080"
     environment:
       OPENIX_BASE_DOMAIN: ox.15ch.uk
+      # Hex digits of sha256(pubkey) in each user's hostname label (u-<hex>.<base domain>), 12..64.
+      # 32 for NEW deployments: 12 hex (48 bits) is short enough for a GPU vanity-key search to forge
+      # a second key for one victim's hostname. EXISTING deployments must keep 12 (or delete this
+      # line): changing it changes every user's hostname and forces them to pair their purifiers again.
+      OPENIX_INSTALL_ID_HEX_LEN: "32"
       OPENIX_ACME_DIRECTORY: ${OPENIX_ACME_DIRECTORY}
       OPENIX_ACME_EAB_KID: ${OPENIX_ACME_EAB_KID:-}
       OPENIX_ACME_EAB_HMAC: ${OPENIX_ACME_EAB_HMAC:-}

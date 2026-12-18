@@ -7,7 +7,8 @@
  * - Each Home Assistant installation generates its own Ed25519 identity keypair
  *   and RSA-2048 TLS broker private key locally. Private keys NEVER touch this Worker.
  * - Subdomains are deterministically bound to the caller's Ed25519 public key:
- *     u-<sha256(raw_ed25519_pubkey)[:12]>.<OPENIX_BASE_DOMAIN>
+ *     u-<sha256(raw_ed25519_pubkey)[:n]>.<OPENIX_BASE_DOMAIN>
+ *   with n = OPENIX_INSTALL_ID_HEX_LEN (12..64, default 12)
  * - Every /v1/issue call verifies:
  *     1. Timestamp freshness (±300 s)
  *     2. Ed25519 signature over `openix-issue:{ts}:{sha256(csr_der)}`
@@ -28,6 +29,13 @@ const AMAZON_ROOT_CA_1_SHA256 =
 const AMAZON_ROOT_CA_1_CROSS_SIGNED_SHA256 =
   "87dcd4dc74640a322cd205552506d1be64f12596258096544986b4850bc72706";
 
+// Hex digits of sha256(pubkey) in the hostname label. 12 hex (48 bits) is within reach of a GPU
+// vanity-key search for a second preimage on one victim's name, so new deployments should use
+// 32; the code default stays 12 because changing it re-keys every existing user's hostname
+// (forcing them to pair their purifiers again).
+const DEFAULT_INSTALL_ID_HEX_LEN = 12;
+const MIN_INSTALL_ID_HEX_LEN = 12;
+const MAX_INSTALL_ID_HEX_LEN = 64;
 const DAY_MS = 86400_000;
 // Default ceiling on certificates the whole relay requests from the operator's ACME account per
 // day. Per-install keys are free to generate, so only this bounds how much of the account's
@@ -93,16 +101,17 @@ async function sha256Hex(bytes) {
   return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export async function deriveHostname(rawPubKey, baseDomain) {
+export async function deriveHostname(rawPubKey, baseDomain, hexLen = DEFAULT_INSTALL_ID_HEX_LEN) {
   if (rawPubKey.length !== 32) {
     throw new Error("Ed25519 public key must be 32 raw bytes");
   }
+  if (!Number.isInteger(hexLen) || hexLen < MIN_INSTALL_ID_HEX_LEN || hexLen > MAX_INSTALL_ID_HEX_LEN) {
+    throw new Error(`install id length must be ${MIN_INSTALL_ID_HEX_LEN}..${MAX_INSTALL_ID_HEX_LEN}`);
+  }
   const digest = await sha256Hex(rawPubKey);
   const domain = String(baseDomain || "ox.15ch.uk").replace(/^\.+|\.+$/g, "").toLowerCase();
-  return {
-    installId: digest.slice(0, 12),
-    hostname: `u-${digest.slice(0, 12)}.${domain}`,
-  };
+  const installId = digest.slice(0, hexLen);
+  return { installId, hostname: `u-${installId}.${domain}` };
 }
 
 // ---------------------------------------------------------------------------
@@ -284,7 +293,12 @@ export async function verifyCsrForHostname(csrDer, expectedHost) {
   }
 }
 
-export async function verifySignedIssueRequest(body, baseDomain, nowSec = Date.now() / 1000) {
+export async function verifySignedIssueRequest(
+  body,
+  baseDomain,
+  nowSec = Date.now() / 1000,
+  hexLen = DEFAULT_INSTALL_ID_HEX_LEN
+) {
   const pubB64 = String(body.public_key_b64 || "");
   const timestamp = Number(body.timestamp);
   const csrPem = String(body.csr_pem || "");
@@ -326,7 +340,7 @@ export async function verifySignedIssueRequest(body, baseDomain, nowSec = Date.n
   }
   if (!sigOk) throw new Error("Invalid Ed25519 request signature");
 
-  const { installId, hostname } = await deriveHostname(rawPub, baseDomain);
+  const { installId, hostname } = await deriveHostname(rawPub, baseDomain, hexLen);
   await verifyCsrForHostname(csrDer, hostname);
   return { installId, hostname, csrDer };
 }
@@ -612,6 +626,25 @@ function envCount(env, name, fallback) {
   return Number(text);
 }
 
+/** Read OPENIX_INSTALL_ID_HEX_LEN; anything but an integer in range fails closed. */
+function readInstallIdHexLen(env) {
+  const raw = env.OPENIX_INSTALL_ID_HEX_LEN;
+  if (raw === undefined || raw === null || String(raw).trim() === "") return DEFAULT_INSTALL_ID_HEX_LEN;
+  const text = String(raw).trim();
+  const n = Number(text);
+  if (!/^\d+$/.test(text) || n < MIN_INSTALL_ID_HEX_LEN || n > MAX_INSTALL_ID_HEX_LEN) {
+    throw new ConfigError(
+      `OPENIX_INSTALL_ID_HEX_LEN must be an integer from ${MIN_INSTALL_ID_HEX_LEN} to ${MAX_INSTALL_ID_HEX_LEN} (got ${JSON.stringify(text)})`
+    );
+  }
+  return n;
+}
+
+function configErrorResp(err) {
+  console.error(`[openix-relay] configuration error: ${err.message}`);
+  return jsonResp({ error: "Relay is misconfigured" }, 500);
+}
+
 function readRateLimits(env) {
   return {
     perIp: envCount(env, "OPENIX_RATE_PER_IP_DAY", 25),
@@ -818,11 +851,17 @@ export default {
     }
 
     if (request.method === "POST" && url.pathname === "/v1/hostname") {
+      let hexLen;
+      try {
+        hexLen = readInstallIdHexLen(env);
+      } catch (err) {
+        return configErrorResp(err);
+      }
       let body;
       try {
         body = await readJsonBody(request);
         const rawPub = b64uDecode(body.public_key_b64);
-        const { hostname } = await deriveHostname(rawPub, baseDomain);
+        const { hostname } = await deriveHostname(rawPub, baseDomain, hexLen);
         return jsonResp({ hostname, base_domain: baseDomain });
       } catch (err) {
         if (err instanceof PayloadTooLarge) return jsonResp({ error: err.message }, 413);
@@ -836,11 +875,12 @@ export default {
       }
 
       let limits;
+      let hexLen;
       try {
         limits = readRateLimits(env);
+        hexLen = readInstallIdHexLen(env);
       } catch (err) {
-        console.error(`[openix-relay] configuration error: ${err.message}`);
-        return jsonResp({ error: "Relay is misconfigured" }, 500);
+        return configErrorResp(err);
       }
       const memory = memoryCounters();
 
@@ -857,7 +897,7 @@ export default {
       let verified;
       try {
         const body = await readJsonBody(request);
-        verified = await verifySignedIssueRequest(body, baseDomain);
+        verified = await verifySignedIssueRequest(body, baseDomain, Date.now() / 1000, hexLen);
       } catch (err) {
         return jsonResp({ error: err.message }, err instanceof PayloadTooLarge ? 413 : 400);
       }
