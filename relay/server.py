@@ -548,9 +548,11 @@ def create_app(state: RelayState | None = None) -> web.Application:
     ) -> web.StreamResponse:
         if access_key and not (request.method == "GET" and request.path == "/health"):
             provided = request.headers.get("X-Openix-Key", "")
-            # compare_digest on bytes: constant time for equal lengths, and no str/ASCII restriction.
+            # Hash both sides first (as the Worker does) so the comparison is constant time for any
+            # input and does not reveal the key's length.
             if not hmac.compare_digest(
-                provided.encode("utf-8", "surrogateescape"), access_key.encode("utf-8", "surrogateescape")
+                hashlib.sha256(provided.encode("utf-8", "surrogateescape")).digest(),
+                hashlib.sha256(access_key.encode("utf-8", "surrogateescape")).digest(),
             ):
                 return web.json_response({"error": "Unauthorized"}, status=401)
         return await handler(request)
