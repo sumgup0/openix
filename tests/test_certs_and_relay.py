@@ -33,9 +33,12 @@ from openix.acme import (  # noqa: E402
     validate_c545_chain,
 )
 from openix.certs import OpenixCertStore, _generate_local_device_ca, mint_purifier_credentials  # noqa: E402
+from acme_client import AcmeError  # noqa: E402
 from server import (  # noqa: E402
     SlidingWindowLimiter,
+    RelayState,
     _client_ip,
+    _rate_key,
     _write_private_file,
     create_app,
     derive_hostname,
@@ -445,6 +448,7 @@ class _StubRelay:
     def __init__(self, issue_error: BaseException | None = None) -> None:
         self.ip_limiter = SlidingWindowLimiter(max_events=100, window_s=60.0)
         self.install_limiter = SlidingWindowLimiter(max_events=100, window_s=60.0)
+        self.global_limiter = SlidingWindowLimiter(max_events=100, window_s=60.0)
         self._issue_error = issue_error
 
     async def startup(self, _app) -> None:
@@ -476,6 +480,83 @@ def test_relay_issue_reports_acme_timeout_as_502() -> None:
     body = _signed_issue(id_key, _csr(host, [x509.DNSName(host)]))
     status = asyncio.run(_post_issue(_StubRelay(asyncio.TimeoutError()), json.dumps(body)))
     assert status == 502
+
+
+def test_relay_rate_key_groups_ipv6_by_64_and_unwraps_ipv4_mapped() -> None:
+    assert _rate_key("2001:db8:1:2::1") == _rate_key("2001:DB8:1:2:ffff:ffff:ffff:ffff")
+    assert _rate_key("2001:db8:1:2::1") != _rate_key("2001:db8:1:3::1")
+    assert _rate_key("::ffff:203.0.113.9") == _rate_key("203.0.113.9") == "203.0.113.9"
+    assert _rate_key("203.0.113.9") != _rate_key("203.0.113.10")
+    # Junk never mints a fresh bucket: every unparsable value lands in the same one.
+    assert _rate_key("not-an-ip") == _rate_key("") == _rate_key("fe80::1%eth0%") == "unparsable"
+
+
+def test_relay_global_ceiling_env_defaults_to_500_and_rejects_junk(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("OPENIX_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("OPENIX_RATE_GLOBAL_DAY", raising=False)
+    assert RelayState().global_limiter._max == 500
+    monkeypatch.setenv("OPENIX_RATE_GLOBAL_DAY", "0")
+    assert RelayState().global_limiter._max == 0  # documented: 0 pauses issuance
+    for junk in ("-1", "lots"):
+        monkeypatch.setenv("OPENIX_RATE_GLOBAL_DAY", junk)
+        with pytest.raises(ValueError, match="OPENIX_RATE_GLOBAL_DAY"):
+            RelayState()
+
+
+async def _post_issues(relay: _StubRelay, calls: list[tuple[str, dict[str, str]]]) -> list[tuple[int, dict]]:
+    """POST each (payload, extra headers) in order to one app; return (status, json body) per call."""
+    out: list[tuple[int, dict]] = []
+    async with TestClient(TestServer(create_app(relay))) as client:  # type: ignore[arg-type]
+        for payload, headers in calls:
+            resp = await client.post(
+                "/v1/issue", data=payload, headers={"Content-Type": "application/json", **headers}
+            )
+            out.append((resp.status, await resp.json()))
+    return out
+
+
+def test_relay_ip_limit_covers_a_whole_ipv6_64() -> None:
+    relay = _StubRelay()
+    relay.ip_limiter = SlidingWindowLimiter(max_events=1, window_s=60.0)
+    junk = "{}"
+    results = asyncio.run(
+        _post_issues(
+            relay,
+            [
+                (junk, {"X-Forwarded-For": "2001:db8:1:2::1"}),
+                (junk, {"X-Forwarded-For": "2001:db8:1:2:ffff::9"}),  # same /64: same subscriber
+                (junk, {"X-Forwarded-For": "2001:db8:1:3::1"}),  # different /64
+            ],
+        )
+    )
+    assert [status for status, _ in results] == [400, 429, 400]
+
+
+def test_relay_global_daily_ceiling_is_a_generic_429_and_ignores_rejected_requests() -> None:
+    relay = _StubRelay(AcmeError("upstream down"))
+    relay.global_limiter = SlidingWindowLimiter(max_events=1, window_s=86400.0)
+    id_a, host_a = _relay_identity()
+    id_b, host_b = _relay_identity()
+    good_a = _signed_issue(id_a, _csr(host_a, [x509.DNSName(host_a)]))
+    good_b = _signed_issue(id_b, _csr(host_b, [x509.DNSName(host_b)]))
+    forged = {**good_a, "signature_b64": b64u(bytes(64))}
+    results = asyncio.run(
+        _post_issues(relay, [(json.dumps(forged), {}), (json.dumps(good_a), {}), (json.dumps(good_b), {})])
+    )
+    assert [status for status, _ in results] == [400, 502, 429]
+    assert "installation" not in results[2][1]["error"] and "IP" not in results[2][1]["error"]
+
+
+def test_relay_forged_signature_cannot_burn_another_installations_bucket() -> None:
+    relay = _StubRelay(AcmeError("upstream down"))
+    relay.install_limiter = SlidingWindowLimiter(max_events=1, window_s=86400.0)
+    id_a, host_a = _relay_identity()
+    good = _signed_issue(id_a, _csr(host_a, [x509.DNSName(host_a)]))
+    forged = json.dumps({**good, "signature_b64": b64u(bytes(64))})
+    results = asyncio.run(_post_issues(relay, [(forged, {}), (forged, {}), (json.dumps(good), {})]))
+    assert [status for status, _ in results] == [400, 400, 502]
 
 
 def test_relay_private_files_are_0600_and_replaced_atomically(tmp_path: Path) -> None:

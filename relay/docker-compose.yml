@@ -12,6 +12,8 @@ services:
       OPENIX_ACME_EAB_HMAC: ${OPENIX_ACME_EAB_HMAC:-}
       OPENIX_RATE_PER_INSTALL_DAY: "5"
       OPENIX_RATE_PER_IP_DAY: "25"
+      # Certificates the whole relay may request from the ACME account per day (0 pauses issuance).
+      OPENIX_RATE_GLOBAL_DAY: "500"
     volumes:
       - ./data:/data
     read_only: true

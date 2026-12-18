@@ -28,9 +28,21 @@ const AMAZON_ROOT_CA_1_SHA256 =
 const AMAZON_ROOT_CA_1_CROSS_SIGNED_SHA256 =
   "87dcd4dc74640a322cd205552506d1be64f12596258096544986b4850bc72706";
 
-// In-isolate sliding window fallback (pair with Cloudflare Rate Limiting Rules in dashboard)
-const ipBuckets = new Map();
-const installBuckets = new Map();
+const DAY_MS = 86400_000;
+// Default ceiling on certificates the whole relay requests from the operator's ACME account per
+// day. Per-install keys are free to generate, so only this bounds how much of the account's
+// issuance quota one bad day can burn. 500/day is 100x the per-install limit and covers ~15,000
+// installations renewing monthly; operators should keep it below their ACM account quota.
+const DEFAULT_RATE_GLOBAL_DAY = 500;
+// KV counters are day-bucketed; keep each key a little past its day so it then expires by itself.
+const KV_TTL_S = 2 * 86400;
+// Every client address that cannot be parsed shares one bucket, so junk cannot mint new buckets.
+const UNPARSABLE_IP_KEY = "unparsable";
+
+// In-isolate sliding-window fallback, used when no OPENIX_RATE_KV binding is configured. Each
+// isolate has its own copy, so these limits are per isolate, not global (pair them with
+// Cloudflare Rate Limiting Rules in the dashboard, or bind KV).
+const memoryBuckets = { ip: new Map(), install: new Map(), global: new Map() };
 
 // ---------------------------------------------------------------------------
 // Encoding & Crypto Helpers
@@ -580,25 +592,134 @@ export async function issueViaAcme(env, hostname, csrDer, rawFetch = fetch) {
 }
 
 // ---------------------------------------------------------------------------
-// Sliding-window Rate Limiter & HTTP Router
+// Rate Limiting (in-isolate or Workers KV) & HTTP Router
 // ---------------------------------------------------------------------------
 
-function allowBucket(map, key, maxEvents, windowMs) {
-  const now = Date.now();
-  const cutoff = now - windowMs;
+class ConfigError extends Error {}
+
+/** Read a non-negative integer limit; a malformed value fails closed instead of meaning "no limit". */
+function envCount(env, name, fallback) {
+  const raw = env[name];
+  if (raw === undefined || raw === null || String(raw).trim() === "") return fallback;
+  const text = String(raw).trim();
+  if (!/^\d+$/.test(text)) {
+    throw new ConfigError(`${name} must be a non-negative integer (got ${JSON.stringify(text)})`);
+  }
+  return Number(text);
+}
+
+function readRateLimits(env) {
+  return {
+    perIp: envCount(env, "OPENIX_RATE_PER_IP_DAY", 25),
+    perInstall: envCount(env, "OPENIX_RATE_PER_INSTALL_DAY", 5),
+    // 0 pauses all issuance, the same meaning 0 has for the per-IP and per-install limits.
+    global: envCount(env, "OPENIX_RATE_GLOBAL_DAY", DEFAULT_RATE_GLOBAL_DAY),
+  };
+}
+
+function parseIpv4(text) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(text);
+  if (!m) return null;
+  const octets = m.slice(1).map(Number);
+  return octets.every((o) => o <= 255) ? octets : null;
+}
+
+/** Parse an IPv6 address into 8 16-bit groups, or null. The zone id (%eth0) is ignored. */
+function parseIpv6(input) {
+  let text = input;
+  const zone = text.indexOf("%");
+  if (zone !== -1) text = text.slice(0, zone);
+  if (!text.includes(":")) return null;
+  const lastColon = text.lastIndexOf(":");
+  const lastPart = text.slice(lastColon + 1);
+  if (lastPart.includes(".")) {
+    const v4 = parseIpv4(lastPart);
+    if (!v4) return null;
+    text =
+      text.slice(0, lastColon + 1) +
+      ((v4[0] << 8) | v4[1]).toString(16) +
+      ":" +
+      ((v4[2] << 8) | v4[3]).toString(16);
+  }
+  const halves = text.split("::");
+  if (halves.length > 2) return null;
+  const split = (h) => (h === "" ? [] : h.split(":"));
+  const head = split(halves[0]);
+  const tail = halves.length === 2 ? split(halves[1]) : [];
+  if (![...head, ...tail].every((g) => /^[0-9a-f]{1,4}$/.test(g))) return null;
+  let groups;
+  if (halves.length === 1) {
+    if (head.length !== 8) return null;
+    groups = head;
+  } else {
+    const missing = 8 - head.length - tail.length;
+    if (missing < 1) return null;
+    groups = [...head, ...Array(missing).fill("0"), ...tail];
+  }
+  return groups.map((g) => parseInt(g, 16));
+}
+
+/**
+ * Bucket key for a client address. IPv6 subscribers are routinely given a whole /64 (2^64
+ * addresses), so keying on the full address would give one caller unlimited buckets; the /64
+ * is the smallest unit one subscriber reliably controls. IPv4-mapped IPv6 is the IPv4 client.
+ */
+export function rateKeyForIp(ip) {
+  const text = String(ip ?? "").trim().toLowerCase();
+  const v4 = parseIpv4(text);
+  if (v4) return v4.join(".");
+  const g = parseIpv6(text);
+  if (!g) return UNPARSABLE_IP_KEY;
+  if (g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff) {
+    return [g[6] >> 8, g[6] & 255, g[7] >> 8, g[7] & 255].join(".");
+  }
+  return `${g.slice(0, 4).map((x) => x.toString(16)).join(":")}::/64`;
+}
+
+function liveEvents(map, key, now) {
+  const cutoff = now - DAY_MS;
   if (map.size > 4000) {
     for (const [k, arr] of map) {
       if (!arr.length || arr[arr.length - 1] < cutoff) map.delete(k);
     }
   }
   const arr = (map.get(key) || []).filter((t) => t >= cutoff);
-  if (arr.length >= maxEvents) {
-    map.set(key, arr);
-    return false;
-  }
-  arr.push(now);
   map.set(key, arr);
-  return true;
+  return arr;
+}
+
+/** Sliding 24 h window per isolate (exact, but not shared between isolates). */
+function memoryCounters() {
+  return {
+    async count(scope, key) {
+      return liveEvents(memoryBuckets[scope], key, Date.now()).length;
+    },
+    async add(scope, key) {
+      const now = Date.now();
+      liveEvents(memoryBuckets[scope], key, now).push(now);
+    },
+  };
+}
+
+/**
+ * Fixed UTC-day counters in Workers KV, shared by every isolate. KV is eventually consistent
+ * and has no atomic increment, so concurrent or cross-location requests can each read the same
+ * value: the limits are approximate (they can overshoot a little), never exact.
+ */
+function kvCounters(kv) {
+  const day = Math.floor(Date.now() / DAY_MS);
+  const name = (scope, key) => `rate:${scope}:${day}:${key}`;
+  const count = async (scope, key) => {
+    const n = Number.parseInt((await kv.get(name(scope, key))) ?? "0", 10);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+  return {
+    count,
+    async add(scope, key) {
+      const n = await count(scope, key);
+      await kv.put(name(scope, key), String(n + 1), { expirationTtl: KV_TTL_S });
+    },
+  };
 }
 
 function jsonResp(obj, status = 200) {
@@ -683,12 +804,22 @@ export default {
         return jsonResp({ error: "Relay ACME backend not configured" }, 503);
       }
 
-      const ip = request.headers.get("CF-Connecting-IP") || "unknown";
-      const ipMax = Number(env.OPENIX_RATE_PER_IP_DAY || 25);
-      const installMax = Number(env.OPENIX_RATE_PER_INSTALL_DAY || 5);
-      if (!allowBucket(ipBuckets, ip, ipMax, 86400_000)) {
+      let limits;
+      try {
+        limits = readRateLimits(env);
+      } catch (err) {
+        console.error(`[openix-relay] configuration error: ${err.message}`);
+        return jsonResp({ error: "Relay is misconfigured" }, 500);
+      }
+      const counters = env.OPENIX_RATE_KV ? kvCounters(env.OPENIX_RATE_KV) : memoryCounters();
+
+      // CF-Connecting-IP is set by Cloudflare's edge and cannot be supplied by the caller.
+      // Charged before verification on purpose: it bounds signature/CSR work per caller.
+      const ipKey = rateKeyForIp(request.headers.get("CF-Connecting-IP") || "");
+      if ((await counters.count("ip", ipKey)) >= limits.perIp) {
         return jsonResp({ error: "Rate limit exceeded for IP" }, 429);
       }
+      await counters.add("ip", ipKey);
 
       let verified;
       try {
@@ -698,9 +829,18 @@ export default {
         return jsonResp({ error: err.message }, err instanceof PayloadTooLarge ? 413 : 400);
       }
 
-      if (!allowBucket(installBuckets, verified.installId, installMax, 86400_000)) {
+      // The install and global buckets are only charged once the signature has proven the
+      // caller owns the key (so nobody can burn another installation's bucket), and only when
+      // every limit has room (so a request refused here spends nothing).
+      if ((await counters.count("install", verified.installId)) >= limits.perInstall) {
         return jsonResp({ error: "Daily issuance limit reached for this installation" }, 429);
       }
+      if ((await counters.count("global", "all")) >= limits.global) {
+        console.warn(`[openix-relay] global daily issuance ceiling reached; refusing ${verified.hostname}`);
+        return jsonResp({ error: "Relay is busy; try again later" }, 429);
+      }
+      await counters.add("install", verified.installId);
+      await counters.add("global", "all");
 
       try {
         const issued = await issueViaAcme(env, verified.hostname, verified.csrDer);

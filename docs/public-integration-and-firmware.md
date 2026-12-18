@@ -55,7 +55,7 @@ AWS Certificate Manager (ACM) Public ACME provides public RSA-2048 certificates 
   1. The operator owns one domain (e.g., `ox.openix.example`), runs one AWS ACM Public ACME endpoint (`PUBLIC`, `RSA_2048`, `Subdomains` enabled, `Wildcards` disabled), and maintains one persistent validation CNAME.
   2. Each HA installation generates its own **local RSA-2048 private key** (never uploaded) and an anonymous installation keypair bound to one random subdomain (`u-<id>.ox.openix.example`).
   3. On setup and every ~30 days (before the 45-day expiry), HA sends a signed **CSR** for only `u-<id>.ox.openix.example` to the relay.
-  4. The relay verifies the installation signature matches `u-<id>`, enforces rate limits, submits the CSR to AWS ACM ACME, and returns the public `fullchain.pem`.
+  4. The relay verifies the installation signature matches `u-<id>`, enforces rate limits (per client address with IPv6 counted per `/64`, per installation after the signature check, and a global daily ceiling that protects the operator's ACME quota), submits the CSR to AWS ACM ACME, and returns the public `fullchain.pem`.
 - **Honest caveats to verify before operating Tier 1:** confirm AWS Service Terms permit issuing subdomain certificates for end-user-hosted local listeners; budget for relay hosting/uptime/abuse controls; note that Certificate Transparency logs publish the random subdomain name (never put user names or IPs in the cert name); keep a one-click exit to Tier 2 or Tier 3.
 
 #### Tier 2 Automation (One-Click BYO-AWS, Zero Manual Clicking)
