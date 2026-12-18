@@ -835,3 +835,58 @@ def test_relay_answers_400_json_not_500_for_csrs_that_cryptography_cannot_parse(
     [(status, payload)] = asyncio.run(_post_issues(_IssuingRelay(), [(body, {})]))
     assert status == 400
     assert isinstance(payload["error"], str) and payload["error"]
+
+
+# OPENIX_ACCESS_KEY: the Docker relay gates requests exactly like the Worker (relay/worker/src/index.js):
+# everything except GET /health needs X-Openix-Key, otherwise 401 {"error": "Unauthorized"}.
+
+
+async def _gate_requests(calls: list[tuple[str, str, dict[str, str]]]) -> list[tuple[int, dict]]:
+    """Send each (method, path, headers) to one app over a _IssuingRelay; return (status, json body)."""
+    out: list[tuple[int, dict]] = []
+    async with TestClient(TestServer(create_app(_IssuingRelay()))) as client:  # type: ignore[arg-type]
+        for method, path, headers in calls:
+            resp = await client.request(method, path, data="{}", headers={"Content-Type": "application/json", **headers})
+            out.append((resp.status, await resp.json()))
+    return out
+
+
+_GATED_ROUTES = [("POST", "/v1/hostname"), ("POST", "/v1/issue")]
+
+
+def test_relay_without_an_access_key_does_not_ask_for_x_openix_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("OPENIX_ACCESS_KEY", raising=False)
+    results = asyncio.run(_gate_requests([(m, p, {}) for m, p in _GATED_ROUTES] + [("GET", "/health", {})]))
+    # 400: the empty body reaches the handler and is rejected there, not by a gate.
+    assert [status for status, _ in results] == [400, 400, 200]
+
+
+def test_relay_access_key_refuses_missing_or_wrong_x_openix_key_with_401_on_every_gated_route(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPENIX_ACCESS_KEY", "operator-test-key")
+    calls = [(m, p, h) for m, p in _GATED_ROUTES for h in ({}, {"X-Openix-Key": "wrong"}, {"X-Openix-Key": ""})]
+    results = asyncio.run(_gate_requests(calls))
+    assert results == [(401, {"error": "Unauthorized"})] * len(calls)
+
+
+def test_relay_access_key_lets_the_right_x_openix_key_through_and_leaves_health_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPENIX_ACCESS_KEY", "operator-test-key")
+    right = {"X-Openix-Key": "operator-test-key"}
+    results = asyncio.run(_gate_requests([(m, p, right) for m, p in _GATED_ROUTES] + [("GET", "/health", {})]))
+    assert [status for status, _ in results] == [400, 400, 200]
+    assert results[2][1]["ok"] is True
+
+
+def test_relay_access_key_is_never_logged(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    monkeypatch.setenv("OPENIX_ACCESS_KEY", "operator-test-key")
+    with caplog.at_level("DEBUG"):
+        asyncio.run(
+            _gate_requests(
+                [("POST", "/v1/issue", {"X-Openix-Key": "caller-guess"}), ("POST", "/v1/issue", {"X-Openix-Key": "operator-test-key"})]
+            )
+        )
+    logged = "\n".join(r.getMessage() for r in caplog.records)
+    assert "operator-test-key" not in logged and "caller-guess" not in logged
