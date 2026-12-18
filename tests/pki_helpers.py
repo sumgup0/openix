@@ -414,9 +414,24 @@ class FakeRelay:
         self.issue_calls = 0
         self.issue_bodies: list[dict[str, Any]] = []
         self.issued_for: list[str] = []
-        self.app = web.Application()
+        # Like the Worker's optional OPENIX_ACCESS_KEY gate: when set, every request without the
+        # matching X-Openix-Key header gets 401 before it reaches the endpoint.
+        self.required_key: str | None = None
+        self.seen_keys: list[tuple[str, str | None]] = []  # (path, X-Openix-Key or None) per request
+        self.app = web.Application(middlewares=[self._key_gate])
         self.app.router.add_post("/v1/hostname", self._hostname)
         self.app.router.add_post("/v1/issue", self._issue)
+
+    @web.middleware
+    async def _key_gate(
+        self, request: web.Request, handler: Callable[[web.Request], Any]
+    ) -> web.StreamResponse:
+        provided = request.headers.get("X-Openix-Key")
+        self.seen_keys.append((request.path, provided))
+        if self.required_key is not None and provided != self.required_key:
+            return web.json_response({"error": "Unauthorized"}, status=401)
+        response: web.StreamResponse = await handler(request)
+        return response
 
     async def _hostname(self, request: web.Request) -> web.StreamResponse:
         if self.hostname_override:

@@ -101,6 +101,12 @@ _DNS_LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 # The relay hostname becomes the CSR Common Name, which X.509 caps at 64 characters
 # (RFC 5280 ub-common-name); a longer DNS name is valid but cannot be put into a CSR.
 CERT_COMMON_NAME_MAX_LEN = 64
+# A private relay (Worker OPENIX_ACCESS_KEY) answers 401 to every request without this header.
+RELAY_ACCESS_KEY_HEADER = "X-Openix-Key"
+_RELAY_UNAUTHORIZED_MESSAGE = (
+    "Certificate relay refused the request (HTTP 401): it requires an access key, "
+    "or the configured access key is wrong."
+)
 
 
 def derive_relay_hostname(raw_pubkey: bytes, base_domain: str, hex_len: int = 12) -> str:
@@ -247,10 +253,13 @@ async def request_relay_certificate(
     server_key: rsa.RSAPrivateKey,
     *,
     timeout_s: float = 95.0,
+    access_key: str = "",
 ) -> IssuedCertResult:
     """Obtain an Amazon Root CA 1 certificate from an Openix stateless relay.
 
     The server RSA private key stays strictly local; only the signed CSR is sent.
+    `access_key` (optional) goes only into the X-Openix-Key header of every relay request,
+    never into a URL, log line or error message.
     """
     base = relay_url.rstrip("/")
     raw_pub = identity_key.public_key().public_bytes(
@@ -259,15 +268,19 @@ async def request_relay_certificate(
     )
     pub_b64 = b64u(raw_pub)
     timeout = aiohttp.ClientTimeout(total=timeout_s)
+    headers = {RELAY_ACCESS_KEY_HEADER: access_key} if access_key else None
 
     # Step 1: Ask relay for base_domain / assigned deterministic hostname
     try:
         async with session.post(
             f"{base}/v1/hostname",
             json={"public_key_b64": pub_b64},
+            headers=headers,
             timeout=aiohttp.ClientTimeout(total=20.0),
         ) as resp:
             raw = await resp.text()
+            if resp.status == 401:
+                raise CertProvisionError(_RELAY_UNAUTHORIZED_MESSAGE, error_code="relay_unauthorized")
             if resp.status != 200:
                 raise CertProvisionError(
                     f"Certificate relay returned HTTP {resp.status}: {raw[:300]}",
@@ -333,9 +346,12 @@ async def request_relay_certificate(
                 "csr_pem": csr_pem,
                 "signature_b64": sig_b64,
             },
+            headers=headers,
             timeout=timeout,
         ) as resp:
             raw = await resp.text()
+            if resp.status == 401:
+                raise CertProvisionError(_RELAY_UNAUTHORIZED_MESSAGE, error_code="relay_unauthorized")
             if resp.status == 429:
                 raise CertProvisionError(
                     "Certificate relay rate limit reached. Try again later.",

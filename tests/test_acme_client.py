@@ -867,6 +867,57 @@ def test_relay_issue_body_variants(pki: TestPKI, override: Any, code: str) -> No
     assert exc.value.error_code == code
 
 
+RELAY_KEY = "test-relay-key"  # obvious dummy, never a real access key
+
+
+def relay_call_with_access_key(relay: FakeRelay, access_key: str) -> IssuedCertResult:
+    async def go() -> IssuedCertResult:
+        id_key = ed25519.Ed25519PrivateKey.generate()
+        async with relay_session(relay) as (session, base):
+            return await request_relay_certificate(
+                session, base, id_key, server_key(), timeout_s=10.0, access_key=access_key
+            )
+
+    return run(go())
+
+
+def test_relay_access_key_is_sent_on_both_the_hostname_and_the_issue_request(pki: TestPKI) -> None:
+    relay = FakeRelay(pki, "ox.test")
+    relay.required_key = RELAY_KEY
+    result = relay_call_with_access_key(relay, RELAY_KEY)
+    assert relay.issued_for == [result.hostname]
+    assert relay.seen_keys == [("/v1/hostname", RELAY_KEY), ("/v1/issue", RELAY_KEY)]
+
+
+def test_relay_without_an_access_key_sends_no_key_header_at_all(pki: TestPKI) -> None:
+    default_call, explicit_empty = FakeRelay(pki, "ox.test"), FakeRelay(pki, "ox.test")
+    relay_call(default_call)
+    relay_call_with_access_key(explicit_empty, "")
+    for relay in (default_call, explicit_empty):
+        assert relay.seen_keys == [("/v1/hostname", None), ("/v1/issue", None)]
+
+
+@pytest.mark.parametrize("supplied", ["", "wrong-test-relay-key"], ids=["no-key", "wrong-key"])
+def test_relay_401_on_the_hostname_request_is_reported_as_unauthorized(pki: TestPKI, supplied: str) -> None:
+    relay = FakeRelay(pki, "ox.test")
+    relay.required_key = RELAY_KEY
+    with pytest.raises(CertProvisionError, match="access key") as exc:
+        relay_call_with_access_key(relay, supplied)
+    assert exc.value.error_code == "relay_unauthorized"
+    assert relay.issue_calls == 0
+    if supplied:
+        assert supplied not in str(exc.value)  # the key never ends up in an error message
+
+
+def test_relay_401_on_the_issue_request_is_reported_as_unauthorized_without_the_key(pki: TestPKI) -> None:
+    relay = FakeRelay(pki, "ox.test")
+    relay.issue_override = ok_json({"error": "Unauthorized"}, status=401)
+    with pytest.raises(CertProvisionError, match="access key") as exc:
+        relay_call_with_access_key(relay, RELAY_KEY)
+    assert exc.value.error_code == "relay_unauthorized"
+    assert RELAY_KEY not in str(exc.value)
+
+
 def test_relay_slow_issuance_times_out_as_unreachable(pki: TestPKI) -> None:
     relay = FakeRelay(pki)
     relay.issue_delay_s = 1.0
