@@ -32,6 +32,7 @@ from homeassistant.helpers import (
     device_registry as dr,
     entity_registry as er,
 )
+from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_integration
 
@@ -184,7 +185,14 @@ async def _async_reload_entry(hass: HomeAssistant, entry: OpenixConfigEntry) -> 
 
 
 def _register_services(hass: HomeAssistant) -> None:
-    """Register the service actions once, in `async_setup`; the hub is looked up per call."""
+    """Register the service actions once, in `async_setup`; the hub is looked up per call.
+
+    All four are admin-only: `start_pairing` opens the unauthenticated local /auth window
+    that hands device certificates to LAN hosts, `renew_certificate` spends ACME and relay
+    rate limits, and `send_attribute` writes raw settings to a purifier. The admin helper
+    rejects a non-admin user with `Unauthorized` and lets calls without a user (automations,
+    scripts) through.
+    """
 
     def _loaded_hub() -> OpenixHub:
         hub = get_loaded_hub(hass)
@@ -255,7 +263,8 @@ def _register_services(hass: HomeAssistant) -> None:
             "Openix send_attribute %s -> %s=%s (confirmed)", device_id, attr, val
         )
 
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         "start_pairing",
         _svc_start_pairing,
@@ -267,14 +276,24 @@ def _register_services(hass: HomeAssistant) -> None:
             }
         ),
     )
-    hass.services.async_register(DOMAIN, "stop_pairing", _svc_stop_pairing)
-    hass.services.async_register(
+    # The admin helper defaults to an empty schema that rejects extra keys; stop_pairing was
+    # registered without a schema and so accepted (and ignored) any data, so keep that.
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        "stop_pairing",
+        _svc_stop_pairing,
+        schema=vol.Schema({}, extra=vol.ALLOW_EXTRA),
+    )
+    async_register_admin_service(
+        hass,
         DOMAIN,
         "renew_certificate",
         _svc_renew_certificate,
         schema=vol.Schema({vol.Optional("force", default=True): bool}),
     )
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         "send_attribute",
         _svc_send_attribute,
