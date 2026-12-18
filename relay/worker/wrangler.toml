@@ -21,11 +21,14 @@ OPENIX_RATE_PER_IP_DAY = "25"
 # Certificates the whole relay may request from the ACME account per day (0 pauses issuance).
 OPENIX_RATE_GLOBAL_DAY = "500"
 
-# Optional: bind a KV namespace so the per-IP, per-install and global daily counters are shared
-# by every isolate. Without it each isolate keeps its own in-memory counters, so the limits only
-# hold per isolate. KV is eventually consistent with no atomic increment, so even with it the
-# limits are approximate (concurrent requests can overshoot a little), not exact.
-# Create it with `wrangler kv namespace create OPENIX_RATE_KV` and paste the id here.
-# [[kv_namespaces]]
-# binding = "OPENIX_RATE_KV"
-# id = "<namespace id>"
+# Optional: bind the OpenixRateCounter Durable Object so the per-IP, per-install and global daily
+# counters are exact and shared by every isolate (each issuance is reserved atomically; if the
+# object fails, issuance is refused with 503 rather than falling back). Without it each isolate
+# keeps its own in-memory counters, so the limits are per isolate and approximate.
+# [[durable_objects.bindings]]
+# name = "OPENIX_RATE_DO"
+# class_name = "OpenixRateCounter"
+#
+# [[migrations]]
+# tag = "v1"
+# new_sqlite_classes = ["OpenixRateCounter"]
