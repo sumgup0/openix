@@ -564,10 +564,15 @@ class OpenixMqttServer:
             if self._allow_new_device is not None and not self._allow_new_device(mac_hint):
                 return "unknown purifier without a certificate issued in the current pairing window"
             return None
-        if dev.mac_hint and _bare_mac(dev.mac_hint) != _bare_mac(mac_hint):
-            return "client certificate belongs to another purifier"
+        if dev.mac_hint:
+            if _bare_mac(dev.mac_hint) != _bare_mac(mac_hint):
+                return "client certificate belongs to another purifier"
+            return None
         # A known purifier without a stored MAC (saved before MACs were recorded) adopts this
-        # one: trust on first use. The hub persists it because `mac_hint` is in its save signature.
+        # one: trust on first use. The hub persists it because `mac_hint` is in its save
+        # signature. Never at the expense of a live session: that one may be the real purifier.
+        if dev.connected:
+            return "purifier is connected and has no stored MAC to compare against"
         return None
 
     @staticmethod
