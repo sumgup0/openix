@@ -745,3 +745,93 @@ def test_relay_private_files_are_0600_and_replaced_atomically(tmp_path: Path) ->
     assert target.read_text(encoding="utf-8") == "two"
     assert stat.S_IMODE(target.stat().st_mode) == 0o600
     assert [p.name for p in tmp_path.iterdir()] == ["account.key"]
+
+
+# Malformed CSRs: cryptography raises exception types that are not ValueError for some inputs
+# (verified 2026-12-18 against cryptography 51.0.1). The relay must answer an anonymous caller
+# with 400, not an aiohttp 500 and a logged traceback.
+
+_OID_RSA_ENCRYPTION = bytes.fromhex("06092a864886f70d010101")
+_OID_UNKNOWN_KEY_ALG = bytes.fromhex("06092a864886f70d010163")  # 1.2.840.113549.1.1.99
+_OID_SAN = bytes.fromhex("0603551d11")
+_OID_IAN = bytes.fromhex("0603551d12")
+
+
+def _der_element_end(data: bytes, offset: int) -> int:
+    """Offset just past the DER element starting at offset (definite lengths only)."""
+    first_len = data[offset + 1]
+    if first_len < 0x80:
+        return offset + 2 + first_len
+    n = first_len & 0x7F
+    length = int.from_bytes(data[offset + 2 : offset + 2 + n], "big")
+    return offset + 2 + n + length
+
+
+def _patch_and_resign_csr(csr: x509.CertificateSigningRequest, key: rsa.RSAPrivateKey, old: bytes, new: bytes) -> bytes:
+    """Replace bytes inside the CSR's signed body (same length) and sign it again with key.
+
+    cryptography refuses to build these CSRs itself, but a caller can hand-craft them, and with
+    a valid self-signature they get past the is_signature_valid check to the extension reads.
+    """
+    from cryptography.hazmat.primitives.asymmetric import padding
+
+    assert len(old) == len(new)
+    der = csr.public_bytes(serialization.Encoding.DER)
+    outer_header = 2 + (der[1] & 0x7F if der[1] >= 0x80 else 0)
+    tbs_end = _der_element_end(der, outer_header)
+    tbs = der[outer_header:tbs_end]
+    assert tbs.count(old) == 1
+    patched = tbs.replace(old, new)
+    signature = key.sign(patched, padding.PKCS1v15(), hashes.SHA256())
+    assert len(signature) == 256 and der.endswith(csr.signature)
+    return der[:outer_header] + patched + der[tbs_end : len(der) - 256] + signature
+
+
+def _signed_issue_der(id_key: ed25519.Ed25519PrivateKey, der: bytes) -> dict:
+    """Like _signed_issue, for a CSR given as raw DER that cryptography would not build."""
+    import base64
+    import textwrap
+
+    raw_pub = id_key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    ts = int(time.time())
+    msg = f"openix-issue:{ts}:{hashlib.sha256(der).hexdigest()}".encode("ascii")
+    body = "\n".join(textwrap.wrap(base64.b64encode(der).decode("ascii"), 64))
+    return {
+        "public_key_b64": b64u(raw_pub),
+        "timestamp": ts,
+        "csr_pem": f"-----BEGIN CERTIFICATE REQUEST-----\n{body}\n-----END CERTIFICATE REQUEST-----\n",
+        "signature_b64": b64u(id_key.sign(msg)),
+    }
+
+
+def _malformed_csr_der(kind: str, host: str) -> bytes:
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, host)])
+    builder = x509.CertificateSigningRequestBuilder().subject_name(name)
+    builder = builder.add_extension(x509.SubjectAlternativeName([x509.DNSName(host)]), critical=False)
+    if kind == "unknown-key-algorithm":
+        # is_signature_valid and public_key() raise cryptography UnsupportedAlgorithm.
+        der = builder.sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.DER)
+        assert der.count(_OID_RSA_ENCRYPTION) == 1
+        return der.replace(_OID_RSA_ENCRYPTION, _OID_UNKNOWN_KEY_ALG)
+    if kind == "duplicate-san-extension":
+        # Reading the extensions raises x509.DuplicateExtension.
+        csr = builder.add_extension(x509.IssuerAlternativeName([x509.DNSName(host)]), critical=False).sign(
+            key, hashes.SHA256()
+        )
+        return _patch_and_resign_csr(csr, key, _OID_IAN, _OID_SAN)
+    if kind == "x400-address-san":
+        # A constructed [3] GeneralName (x400Address) raises x509.UnsupportedGeneralNameType.
+        csr = builder.sign(key, hashes.SHA256())
+        dns_entry = bytes([0x82, len(host)]) + host.encode("ascii")
+        return _patch_and_resign_csr(csr, key, dns_entry, bytes([0xA3, len(host)]) + host.encode("ascii"))
+    raise AssertionError(kind)
+
+
+@pytest.mark.parametrize("kind", ["unknown-key-algorithm", "duplicate-san-extension", "x400-address-san"])
+def test_relay_answers_400_json_not_500_for_csrs_that_cryptography_cannot_parse(kind: str) -> None:
+    id_key, host = _relay_identity()
+    body = json.dumps(_signed_issue_der(id_key, _malformed_csr_der(kind, host)))
+    [(status, payload)] = asyncio.run(_post_issues(_IssuingRelay(), [(body, {})]))
+    assert status == 400
+    assert isinstance(payload["error"], str) and payload["error"]
