@@ -636,6 +636,58 @@ def test_relay_renewal_happens_just_inside_the_window_and_when_forced(pki: TestP
     assert run(go()) == [True, False, True]
 
 
+RELAY_KEY = "test-relay-key"  # obvious dummy, never a real access key
+
+
+def test_relay_access_key_is_persisted_and_reused_by_automatic_renewal(pki: TestPKI) -> None:
+    async def go() -> tuple[OpenixCertStore, MemStore, FakeRelay, bool]:
+        backing = MemStore()
+        store = await loaded(backing)
+        async with relay_env(pki, store) as (relay, session, base):
+            relay.required_key = RELAY_KEY
+            await store.async_provision_relay(session, base, relay_access_key=RELAY_KEY)
+            renewed = await store.async_renew_if_needed(session, force=True)
+        return store, backing, relay, renewed
+
+    store, backing, relay, renewed = run(go())
+    assert renewed is True and relay.issue_calls == 2
+    assert store.relay_access_key == RELAY_KEY
+    assert backing.data["relay_access_key"] == RELAY_KEY  # stored next to relay_url
+    assert {key for _path, key in relay.seen_keys} == {RELAY_KEY}
+
+
+def test_provisioning_with_an_empty_relay_access_key_clears_the_stored_one(pki: TestPKI) -> None:
+    async def go() -> tuple[OpenixCertStore, MemStore, FakeRelay]:
+        backing = MemStore()
+        store = await loaded(backing)
+        async with relay_env(pki, store) as (relay, session, base):
+            await store.async_provision_relay(session, base, relay_access_key=RELAY_KEY)
+            await store.async_provision_relay(session, base, relay_access_key="")
+            await store.async_renew_if_needed(session, force=True)
+        return store, backing, relay
+
+    store, backing, relay = run(go())
+    assert store.relay_access_key == "" and backing.data["relay_access_key"] == ""
+    assert [key for _path, key in relay.seen_keys] == [RELAY_KEY, RELAY_KEY, None, None, None, None]
+
+
+def test_stored_data_from_before_the_relay_access_key_loads_and_renews_without_a_key(pki: TestPKI) -> None:
+    async def go() -> tuple[OpenixCertStore, FakeRelay]:
+        backing = MemStore()
+        await loaded(backing)
+        assert backing.data is not None
+        backing.data.pop("relay_access_key", None)  # what an older version persisted
+        store = await loaded(backing)
+        async with relay_env(pki, store) as (relay, session, _base):
+            await store.async_renew_if_needed(session, force=True)
+        return store, relay
+
+    store, relay = run(go())
+    assert store.relay_access_key == ""
+    assert relay.issue_calls == 1
+    assert {key for _path, key in relay.seen_keys} == {None}
+
+
 @pytest.mark.parametrize(
     "failure",
     [ok_json({"error": "boom"}, status=500), ok_json({}, status=429), ok_text("not json")],

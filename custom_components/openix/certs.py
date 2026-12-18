@@ -235,6 +235,11 @@ class OpenixCertStore:
         return str(self._data.get("relay_url", DEFAULT_RELAY_URL))
 
     @property
+    def relay_access_key(self) -> str:
+        # Stores written before the optional access key existed have no field: that means no key.
+        return str(self._data.get("relay_access_key", ""))
+
+    @property
     def acme_directory(self) -> str:
         return str(self._data.get("acme_directory", ""))
 
@@ -317,17 +322,25 @@ class OpenixCertStore:
         self,
         session: aiohttp.ClientSession,
         relay_url: str = DEFAULT_RELAY_URL,
+        relay_access_key: str | None = None,
     ) -> IssuedCertResult:
-        """Issue or renew server certificate via an Openix stateless relay (zero AWS)."""
+        """Issue or renew server certificate via an Openix stateless relay (zero AWS).
+
+        `relay_access_key`: the optional X-Openix-Key of a private relay. None keeps the stored
+        key (automatic renewal), "" clears it, any other value replaces it once issuance works.
+        """
         await self.async_load()
+        access_key = self.relay_access_key if relay_access_key is None else relay_access_key
         result = await request_relay_certificate(
             session,
             relay_url,
             self._get_identity_key(),
             self._get_server_key(),
+            access_key=access_key,
         )
         self._data["mode"] = CERT_MODE_RELAY
         self._data["relay_url"] = relay_url.rstrip("/")
+        self._data["relay_access_key"] = access_key
         self._data["broker_host"] = result.hostname
         self._data["server_cert_pem"] = result.fullchain_pem
         self._data["not_after"] = result.not_after.isoformat()
@@ -447,6 +460,7 @@ class OpenixCertStore:
                 return False
 
             if self.mode == CERT_MODE_RELAY:
+                # No access key argument: async_provision_relay then reuses the stored key.
                 await self.async_provision_relay(session, self.relay_url)
                 return True
             if self.mode == CERT_MODE_AWS_ACME:
