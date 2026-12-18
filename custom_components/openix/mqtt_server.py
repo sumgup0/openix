@@ -239,7 +239,7 @@ class OpenixMqttServer:
         on_device_update: Callable[[OpenixDevice], None] | None = None,
         on_pairing_device_connected: Callable[[OpenixDevice], None] | None = None,
         on_power_outage_boot: Callable[[OpenixDevice, PowerOutageSnapshot], None] | None = None,
-        allow_new_device: Callable[[], bool] | None = None,
+        allow_new_device: Callable[[str], bool] | None = None,
     ) -> None:
         self._certs = cert_store
         self.bind_host = bind_host
@@ -248,8 +248,9 @@ class OpenixMqttServer:
         self._on_device_update = on_device_update
         self._on_pairing_device_connected = on_pairing_device_connected
         self._on_power_outage_boot = on_power_outage_boot
-        # Asked when an unknown purifier id tries to bind; None allows it (standalone use).
-        # Home Assistant only allows it while the pairing window is open.
+        # Asked with the certificate's MAC when an unknown purifier id tries to bind; None
+        # allows it (standalone use). Home Assistant allows it only for a certificate issued
+        # in the pairing window that is open right now.
         self._allow_new_device = allow_new_device
         self.devices: dict[str, OpenixDevice] = {}
         self._server: asyncio.AbstractServer | None = None
@@ -560,8 +561,8 @@ class OpenixMqttServer:
             return "client certificate does not name a purifier"
         dev = self.devices.get(device_id)
         if dev is None:
-            if self._allow_new_device is not None and not self._allow_new_device():
-                return "unknown purifier while new devices are not allowed (no pairing window)"
+            if self._allow_new_device is not None and not self._allow_new_device(mac_hint):
+                return "unknown purifier without a certificate issued in the current pairing window"
             return None
         if dev.mac_hint and _bare_mac(dev.mac_hint) != _bare_mac(mac_hint):
             return "client certificate belongs to another purifier"

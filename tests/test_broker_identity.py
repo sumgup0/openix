@@ -139,7 +139,7 @@ async def test_known_device_without_a_stored_mac_adopts_the_first_certificate(ri
 # ------------------------------------------------------------------ rogue devices (bug 6)
 
 
-@scenario(allow_new_device=lambda: False)
+@scenario(allow_new_device=lambda mac: False)
 async def test_unknown_purifier_is_not_created_while_new_devices_are_not_allowed(rig: Rig) -> None:
     link = Link(rig.server)
     await link.connect()
@@ -148,7 +148,7 @@ async def test_unknown_purifier_is_not_created_while_new_devices_are_not_allowed
     assert not rig.server.devices and not rig.new and not rig.pairing
 
 
-@scenario(allow_new_device=lambda: False)
+@scenario(allow_new_device=lambda mac: False)
 async def test_unknown_purifier_cannot_create_itself_by_publishing_either(rig: Rig) -> None:
     link = Link(rig.server)
     await link.connect()
@@ -157,7 +157,7 @@ async def test_unknown_purifier_cannot_create_itself_by_publishing_either(rig: R
     assert not rig.server.devices and not rig.new
 
 
-@scenario(allow_new_device=lambda: False)
+@scenario(allow_new_device=lambda mac: False)
 async def test_known_purifier_reconnects_while_new_devices_are_not_allowed(rig: Rig) -> None:
     rig.server.seed_device(DEV, mac_hint=OWN_MAC)
     link = Link(rig.server)
@@ -165,10 +165,31 @@ async def test_known_purifier_reconnects_while_new_devices_are_not_allowed(rig: 
     assert dev_of(rig).connected and not rig.new
 
 
+def test_new_device_gate_is_asked_with_the_certificates_mac() -> None:
+    asked: list[str] = []
+
+    def issued_in_this_window(mac: str) -> bool:
+        asked.append(mac)
+        return mac == OWN_MAC
+
+    @scenario(allow_new_device=issued_in_this_window)
+    async def run(rig: Rig) -> None:
+        other = Link(rig.server, cn=OTHER_CN, dev_id="112233445566_other")
+        await other.connect()
+        assert await other.subscribe() == [0x80]
+        await ended(other)
+        own = Link(rig.server)
+        await own.attach()
+        assert set(rig.server.devices) == {DEV}
+        assert asked == ["11:22:33:44:55:66", OWN_MAC]
+
+    run()
+
+
 def test_new_devices_follow_the_callback_at_the_moment_of_binding() -> None:
     window = {"open": True}
 
-    @scenario(allow_new_device=lambda: window["open"])
+    @scenario(allow_new_device=lambda mac: window["open"])
     async def run(rig: Rig) -> None:
         first = Link(rig.server)
         await first.attach()

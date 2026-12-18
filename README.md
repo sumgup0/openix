@@ -296,7 +296,7 @@ automation:
 
 ## Removing a Purifier or the Integration
 
-**One purifier:** unplug it (or pair it somewhere else), wait until its **Connected** sensor turns off, then delete the device under **Settings → Devices & Services → Openix**. Home Assistant refuses to delete a purifier that is still connected. Once deleted, a purifier cannot re-add itself with its old certificate: to bring it back, open the pairing window (**Configure -> Pair a New Winix C545 Purifier**, or `openix.start_pairing`) while it reconnects.
+**One purifier:** unplug it (or pair it somewhere else), wait until its **Connected** sensor turns off, then delete the device under **Settings → Devices & Services → Openix**. Home Assistant refuses to delete a purifier that is still connected. Once deleted, a purifier cannot re-add itself with its old certificate: to bring it back, pair it again (**Configure -> Pair a New Winix C545 Purifier**).
 
 **The whole integration:**
 

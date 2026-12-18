@@ -184,10 +184,11 @@ def online(
     """Connect the fake purifier and let it report the given attributes (a full A210)."""
 
     async def _online(**attrs: str) -> FakePurifier:
-        # A purifier the hub does not know yet may only join through a pairing window
-        # (the broker refuses unknown ids otherwise); close it again once the unit is in.
+        # A purifier the hub does not know yet may only join with a certificate issued in the
+        # current pairing window, so pair it the real way (/auth) first; close the window after.
         if DEVICE_ID not in hub.devices:
             await hub.async_start_pairing()
+            await purifier.provision(hub.auth_port)
         try:
             await purifier.connect()
             await purifier.report(**attrs)
