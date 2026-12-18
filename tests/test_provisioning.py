@@ -749,6 +749,23 @@ def test_pair_status_masks_purifier_macs_and_lan_addresses_in_event_messages() -
     assert body["newly_paired_count"] == 1
 
 
+def test_pair_page_warns_that_commands_travel_unencrypted_over_plain_http() -> None:
+    import asyncio
+
+    page = asyncio.run(OpenixPairPageView().get(_page_request(_fake_hub([], []), scheme="http"))).text
+    assert 'id="http-warning"' in page
+    assert "unencrypted" in page and "same network" in page
+
+
+def test_pair_page_shows_no_http_warning_when_reached_over_https() -> None:
+    import asyncio
+
+    resp = asyncio.run(OpenixPairPageView().get(_page_request(_fake_hub([], []), scheme="https")))
+    assert resp.status == 200
+    assert 'id="http-warning"' not in resp.text
+    assert "https://ha.local:8123/openix/pair.py" in resp.text
+
+
 @pytest.mark.parametrize(
     "host",
     [
