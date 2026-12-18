@@ -11,10 +11,11 @@ services:
     environment:
       OPENIX_BASE_DOMAIN: ox.15ch.uk
       # Hex digits of sha256(pubkey) in each user's hostname label (u-<hex>.<base domain>), 12..61.
-      # 32 for NEW deployments: 12 hex (48 bits) is short enough for a GPU vanity-key search to forge
-      # a second key for one victim's hostname. EXISTING deployments must keep 12 (or delete this
-      # line): changing it changes every user's hostname and forces them to pair their purifiers again.
-      OPENIX_INSTALL_ID_HEX_LEN: "32"
+      # Unset means 12 (48 bits), which this already-running deployment uses. A NEW deployment with no
+      # users yet should set 32: 48 bits is within reach of a GPU vanity-key search for a second key
+      # matching one victim's hostname. Changing it on a deployment that already has users changes
+      # every hostname and forces all of them to pair their purifiers again.
+      # OPENIX_INSTALL_ID_HEX_LEN: "32"
       OPENIX_ACME_DIRECTORY: ${OPENIX_ACME_DIRECTORY}
       OPENIX_ACME_EAB_KID: ${OPENIX_ACME_EAB_KID:-}
       OPENIX_ACME_EAB_HMAC: ${OPENIX_ACME_EAB_HMAC:-}
