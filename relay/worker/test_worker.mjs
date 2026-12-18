@@ -423,6 +423,49 @@ await withFetch(acmeDown, async () => {
   });
 });
 
+// 24. Upstream ACME detail never reaches the anonymous caller: a generic 502 with a reference,
+//     and the detail is logged with that reference for the operator
+await withFetch(
+  async (url, init = {}) => {
+    const method = init.method || "GET";
+    if (url === ISSUE_ENV.OPENIX_ACME_DIRECTORY) {
+      return Response.json({ newNonce: "https://acme.example/nonce", newAccount: "https://acme.example/acct", newOrder: "https://acme.example/order" });
+    }
+    if (method === "HEAD") return new Response(null, { headers: { "Replay-Nonce": "n" } });
+    return new Response('{"detail":"account 7731 suspended: SECRET-UPSTREAM"}', { status: 403, headers: { "Replay-Nonce": "n" } });
+  },
+  async () => {
+    let res;
+    const errors = await capture("error", async () => {
+      res = await worker.fetch(issueRequest(fixtures.good2, "203.0.113.140"), ISSUE_ENV);
+    });
+    assert.equal(res.status, 502);
+    const body = await res.json();
+    assert.doesNotMatch(JSON.stringify(body), /SECRET-UPSTREAM|7731/);
+    assert.match(body.ref, /^[0-9a-f]{16}$/);
+    assert.ok(body.error.includes(body.ref));
+    assert.ok(errors.some((e) => e.includes(body.ref) && e.includes("SECRET-UPSTREAM")), errors.join("\n"));
+  }
+);
+
+// 25. The optional access key gate still admits the right key and refuses others
+{
+  const env = { OPENIX_BASE_DOMAIN: "ox.15ch.uk", OPENIX_ACCESS_KEY: "correct horse" };
+  const call = (key) =>
+    worker.fetch(
+      new Request("https://openix.15ch.uk/v1/hostname", {
+        method: "POST",
+        headers: key === undefined ? {} : { "X-Openix-Key": key },
+        body: JSON.stringify({ public_key_b64: fixtures.raw_pub_b64 }),
+      }),
+      env
+    );
+  assert.equal((await call("correct horse")).status, 200);
+  for (const wrong of [undefined, "", "correct hors", "correct horse!", "CORRECT HORSE"]) {
+    assert.equal((await call(wrong)).status, 401, String(wrong));
+  }
+}
+
 // 16. Rate keys: /64 grouping, IPv4-mapped unwrapping, and one shared bucket for junk
 assert.equal(rateKeyForIp("2001:DB8:0:1::5"), rateKeyForIp("2001:db8:0:1:ffff:ffff:ffff:ffff"));
 assert.notEqual(rateKeyForIp("2001:db8:0:1::5"), rateKeyForIp("2001:db8:0:2::5"));
@@ -492,4 +535,4 @@ await assert.rejects(
   /SAN must contain only|must match/
 );
 
-console.log("[OK] All 23 Cloudflare Worker relay crypto, CSR, body-cap, ACME timeout, rate-limit and install-id tests passed!");
+console.log("[OK] All 25 Cloudflare Worker relay crypto, CSR, body-cap, ACME timeout, rate-limit and install-id tests passed!");

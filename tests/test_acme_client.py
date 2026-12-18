@@ -814,6 +814,17 @@ def test_relay_json_error_detail_reaches_the_user(pki: TestPKI) -> None:
         relay_call(relay)
 
 
+def test_relay_generic_upstream_failure_still_gives_the_user_a_reference(pki: TestPKI) -> None:
+    relay = FakeRelay(pki)
+    relay.issue_override = ok_json(
+        {"error": "Certificate issuance failed upstream; try again later (ref 0123456789abcdef)", "ref": "0123456789abcdef"},
+        status=502,
+    )
+    with pytest.raises(CertProvisionError, match="try again later.*0123456789abcdef") as exc:
+        relay_call(relay)
+    assert exc.value.error_code == "relay_error"
+
+
 @pytest.mark.parametrize(
     ("override", "code"),
     [
