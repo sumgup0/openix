@@ -890,3 +890,32 @@ def test_relay_access_key_is_never_logged(monkeypatch: pytest.MonkeyPatch, caplo
         )
     logged = "\n".join(r.getMessage() for r in caplog.records)
     assert "operator-test-key" not in logged and "caller-guess" not in logged
+
+
+def test_relay_startup_exits_with_one_readable_message_when_the_account_key_cannot_be_written(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A fresh Docker host creates ./data root-owned, so the uid-10001 container cannot write there.
+
+    The tests run as root (chmod would not stop them), so a key path under a missing directory stands
+    in for the unwritable data directory: both fail os.open with an OSError.
+    """
+    monkeypatch.setenv("OPENIX_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("OPENIX_ACME_DIRECTORY", "https://acme.invalid/directory")
+    monkeypatch.setenv("OPENIX_ACME_ACCOUNT_KEY_PATH", str(tmp_path / "missing" / "account.key"))
+    state = RelayState()
+
+    async def start() -> None:
+        try:
+            await state.startup(None)  # type: ignore[arg-type]
+        finally:
+            await state.shutdown(None)  # type: ignore[arg-type]
+
+    with caplog.at_level("ERROR", logger="openix.relay"), pytest.raises(SystemExit) as exc:
+        asyncio.run(start())
+    assert exc.value.code == 1
+    [record] = [r for r in caplog.records if r.name == "openix.relay"]
+    message = record.getMessage()
+    assert str(tmp_path / "missing" / "account.key") in message
+    assert "10001" in message and str(tmp_path) in message
+    assert record.exc_info is None

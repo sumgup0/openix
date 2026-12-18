@@ -34,6 +34,8 @@ services:
       # Optional private relay: when set, every request except GET /health needs this key in X-Openix-Key.
       # OPENIX_ACCESS_KEY: ${OPENIX_ACCESS_KEY:-}
     volumes:
+      # The container runs as uid 10001; create ./data first or Docker makes it root-owned and the
+      # account key cannot be written: mkdir -p data && sudo chown 10001:10001 data
       - ./data:/data
     read_only: true
     tmpfs:
