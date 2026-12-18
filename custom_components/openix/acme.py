@@ -98,6 +98,9 @@ RELAY_INSTALL_ID_HEX_LEN_MIN = 12
 RELAY_INSTALL_ID_HEX_LEN_MAX = 61  # "u-" + 61 hex = 63, the DNS label limit
 _RELAY_LABEL_RE = re.compile(r"u-([0-9a-f]+)")
 _DNS_LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+# The relay hostname becomes the CSR Common Name, which X.509 caps at 64 characters
+# (RFC 5280 ub-common-name); a longer DNS name is valid but cannot be put into a CSR.
+CERT_COMMON_NAME_MAX_LEN = 64
 
 
 def derive_relay_hostname(raw_pubkey: bytes, base_domain: str, hex_len: int = 12) -> str:
@@ -290,6 +293,12 @@ async def request_relay_certificate(
     if not _is_dns_hostname(hostname):
         raise CertProvisionError(
             f"Certificate relay at {base} returned an invalid hostname '{hostname[:100]}'",
+            error_code="relay_error",
+        )
+    if len(hostname) > CERT_COMMON_NAME_MAX_LEN:
+        raise CertProvisionError(
+            f"Certificate relay at {base} returned a hostname of {len(hostname)} characters, which is too "
+            f"long for a certificate name (at most {CERT_COMMON_NAME_MAX_LEN})",
             error_code="relay_error",
         )
     if base_domain:
