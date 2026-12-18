@@ -157,7 +157,7 @@ async def test_power_outage_restore_does_nothing_when_switched_off(
     assert _state(hass, fan_id) == "off"
 
 
-async def test_device_removal_is_refused_while_connected_and_it_returns_when_it_reconnects(
+async def test_device_removal_is_refused_while_connected_and_it_returns_only_when_paired_again(
     hass: HomeAssistant, config_entry, hub, online, entities
 ) -> None:
     purifier: FakePurifier = await online(A02="1", A03="02", A04="03")
@@ -180,8 +180,21 @@ async def test_device_removal_is_refused_while_connected_and_it_returns_when_it_
     assert hass.states.get(fan_id) is None
     assert hass.states.get(connected_id) is None
 
+    # Its old certificate no longer brings it back, not even while a pairing window is open
+    for window_open in (False, True):
+        if window_open:
+            await hub.async_start_pairing()
+        await purifier.connect(announce=False)
+        await wait_for(lambda: not purifier.connected, message="broker refused the old certificate")
+        await hass.async_block_till_done()
+        assert DEVICE_ID not in hub.devices
+        assert dr.async_entries_for_config_entry(registry, config_entry.entry_id) == []
+
+    # Paired again (a fresh certificate issued in this window), it returns
+    await purifier.provision(hub.auth_port)
     await purifier.connect()
     await purifier.report()
+    await hub.async_stop_pairing()
     await wait_for(
         lambda: (state := hass.states.get(fan_id)) is not None and state.state == "on",
         message="fan back after the purifier reconnected",

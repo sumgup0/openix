@@ -439,7 +439,7 @@ async def test_publish_acknowledgement_matches_its_qos(rig: Rig) -> None:
 
 
 @scenario()
-async def test_subscribe_grants_at_most_qos1_and_rejects_foreign_topics(rig: Rig) -> None:
+async def test_subscribe_grants_at_most_qos1_rejects_foreign_topics_and_a_second_purifier(rig: Rig) -> None:
     link = Link(rig.server)
     await link.connect()
     codes = await link.subscribe(
@@ -450,9 +450,11 @@ async def test_subscribe_grants_at_most_qos1_and_rejects_foreign_topics(rig: Rig
         ("Winix/Event/Air01/C545/x", 1),
         (control_topic("SECOND"), 0),
     )
-    assert codes == [1, 0x80, 0x80, 0x80, 0x80, 0]
-    assert set(rig.server.devices) == {DEV, "SECOND"}  # nothing bound for the rejected ones
-    assert dev_of(rig).connected
+    assert codes == [1, 0x80, 0x80, 0x80, 0x80, 0x80]
+    assert set(rig.server.devices) == {DEV}  # nothing bound for the rejected ones
+    # One certificate speaks for one purifier: asking for a second one ends the session
+    await asyncio.wait_for(link.task, 2.0)
+    assert link.writer.closed and not dev_of(rig).connected
 
 
 @scenario()
@@ -473,11 +475,13 @@ async def test_malformed_subscribe_ends_the_session(rig: Rig) -> None:
 
 
 @scenario()
-async def test_client_without_a_certificate_name_binds_without_a_mac(rig: Rig) -> None:
+async def test_client_without_a_purifier_certificate_name_is_refused_and_disconnected(rig: Rig) -> None:
     link = Link(rig.server, cn=None, peer=None)
-    await link.attach()
-    dev = dev_of(rig)
-    assert (dev.client_cn, dev.mac_hint, dev.peer_ip) == ("", "", "unknown")
+    await link.connect()
+    assert await link.subscribe() == [0x80]
+    await asyncio.wait_for(link.task, 2.0)
+    assert link.writer.closed
+    assert not rig.server.devices and not rig.new
 
 
 @scenario()
