@@ -663,14 +663,16 @@ def test_relay_global_daily_ceiling_is_a_generic_429_and_ignores_rejected_reques
     assert "installation" not in results[2][1]["error"] and "IP" not in results[2][1]["error"]
 
 
-def test_relay_failed_upstream_issuance_spends_neither_install_nor_global_allowance() -> None:
+def test_relay_reserves_allowances_before_acme_and_never_refunds_them() -> None:
+    """A failing upstream must not be hammerable for free; a refused (429) request reserves nothing."""
     relay = _StubRelay(AcmeError("upstream down"))
     relay.install_limiter = SlidingWindowLimiter(max_events=1, window_s=86400.0)
-    relay.global_limiter = SlidingWindowLimiter(max_events=1, window_s=86400.0)
+    relay.global_limiter = SlidingWindowLimiter(max_events=5, window_s=86400.0)
     id_a, host_a = _relay_identity()
     good = json.dumps(_signed_issue(id_a, _csr(host_a, [x509.DNSName(host_a)])))
     results = asyncio.run(_post_issues(relay, [(good, {}), (good, {}), (good, {})]))
-    assert [status for status, _ in results] == [502, 502, 502]
+    assert [status for status, _ in results] == [502, 429, 429]
+    assert relay.global_limiter.count("all") == 1
 
 
 def test_relay_warns_the_operator_once_near_and_once_at_the_global_ceiling(
