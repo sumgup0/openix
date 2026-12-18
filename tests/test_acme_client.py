@@ -757,6 +757,29 @@ def test_relay_hostname_without_base_domain_must_still_be_a_dns_name(pki: TestPK
     assert relay.issue_calls == 0
 
 
+def test_relay_hostname_longer_than_a_certificate_common_name_is_a_relay_error(pki: TestPKI) -> None:
+    """A valid DNS name over 64 characters cannot be a CSR Common Name (X.509 ub-common-name)."""
+    hostname = "u-abcdef123456." + "a" * 50 + ".ox.test"
+    assert len(hostname) > 64
+    relay = FakeRelay(pki)
+    relay.hostname_override = ok_json({"hostname": hostname})
+    with pytest.raises(CertProvisionError, match="too long for a certificate name") as exc:
+        relay_call(relay)
+    assert exc.value.error_code == "relay_error"
+    assert relay.issue_calls == 0
+
+
+def test_relay_hostname_of_exactly_64_characters_still_reaches_issuance(pki: TestPKI) -> None:
+    hostname = "u-abcdef123456." + "a" * 41 + ".ox.test"
+    assert len(hostname) == 64
+    relay = FakeRelay(pki)
+    relay.hostname_override = ok_json({"hostname": hostname})
+    relay.issue_override = ok_json({"error": "stop here"}, status=400)
+    with pytest.raises(CertProvisionError, match="stop here"):
+        relay_call(relay)
+    assert relay.issue_calls == 1
+
+
 @pytest.mark.parametrize(
     ("override", "code"),
     [
