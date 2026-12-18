@@ -208,8 +208,15 @@ class OpenixAuthServer:
         m_tok = _TOKEN_PATH_RE.match(path)
         if m_tok:
             mac_upper = m_tok.group(1).upper()
-            token = "".join(secrets.choice(_TOKEN_ALPHABET) for _ in range(10))
-            self._remember_token(mac_upper, token, now)
+            # Repeat requests inside the token's lifetime get the same token with its original
+            # expiry. Minting a fresh one each time let any LAN host invalidate the token a real
+            # purifier was about to present, blocking its pairing for as long as it kept asking.
+            pending = self._tokens.get(mac_upper)
+            if pending is not None and pending[1] >= now:
+                token = pending[0]
+            else:
+                token = "".join(secrets.choice(_TOKEN_ALPHABET) for _ in range(10))
+                self._remember_token(mac_upper, token, now)
             self._emit(
                 "info",
                 f"Purifier {_format_mac(mac_upper)} ({peer_ip}) requested setup token — issued.",

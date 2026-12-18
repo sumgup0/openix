@@ -229,12 +229,29 @@ def test_token_request_accepts_either_case_and_a_trailing_slash() -> None:
     run(go())
 
 
-def test_a_new_token_request_replaces_the_old_token() -> None:
+def test_a_repeat_token_request_returns_the_pending_token_and_keeps_its_expiry() -> None:
+    # Was test_a_new_token_request_replaces_the_old_token: replacing the token let any LAN host
+    # invalidate the one a purifier was about to present, so a repeat now returns the same token.
     async def go() -> None:
         srv, _events, certs = make_server()
         first = (await exchange(srv, get(f"/auth/register/token/{MAC}")))[3]["body"]["token"]
+        expires_at = srv._tokens[MAC][1]
         second = (await exchange(srv, get(f"/auth/register/token/{MAC}")))[3]["body"]["token"]
-        assert first != second
+        assert first == second
+        assert srv._tokens[MAC][1] == expires_at  # repeats must not keep a token alive forever
+        _w, _s, _h, ok = await exchange(srv, get(f"/auth/register/auth/{MAC}/{first}"))
+        assert ok["headers"]["resultCode"] == "S100" and certs.minted == [MAC]
+
+    run(go())
+
+
+def test_a_token_request_after_the_pending_token_expired_mints_a_new_one() -> None:
+    async def go() -> None:
+        srv, _events, certs = make_server()
+        first = (await exchange(srv, get(f"/auth/register/token/{MAC}")))[3]["body"]["token"]
+        srv._tokens[MAC] = (first, time.monotonic() - 1)
+        second = (await exchange(srv, get(f"/auth/register/token/{MAC}")))[3]["body"]["token"]
+        assert second != first
         _w, _s, _h, stale = await exchange(srv, get(f"/auth/register/auth/{MAC}/{first}"))
         assert stale["headers"]["resultCode"] == "F100" and not certs.minted
         _w, _s, _h, fresh = await exchange(srv, get(f"/auth/register/auth/{MAC}/{second}"))
