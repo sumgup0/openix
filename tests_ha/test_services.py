@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.core import Context, HomeAssistant
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError, Unauthorized
 from homeassistant.setup import async_setup_component
 
 from custom_components.openix.acme import CertProvisionError
@@ -22,8 +22,10 @@ ACTIONS = {
 }
 
 
-async def _call(hass: HomeAssistant, action: str, data: dict | None = None) -> None:
-    await hass.services.async_call(DOMAIN, action, data or {}, blocking=True)
+async def _call(
+    hass: HomeAssistant, action: str, data: dict | None = None, context: Context | None = None
+) -> None:
+    await hass.services.async_call(DOMAIN, action, data or {}, blocking=True, context=context)
 
 
 async def test_actions_exist_without_a_config_entry_and_say_why_they_cannot_run(
@@ -47,6 +49,28 @@ async def test_actions_stay_registered_but_stop_working_when_the_entry_unloads(
     with pytest.raises(ServiceValidationError) as err:
         await _call(hass, "start_pairing")
     assert err.value.translation_key == "entry_not_loaded"
+
+
+async def test_a_non_admin_user_cannot_run_any_action(
+    hass: HomeAssistant, hub, hass_read_only_user
+) -> None:
+    # The pairing window hands device certificates to any LAN host, renewals spend ACME and
+    # relay rate limits, and send_attribute writes raw settings: none of it is for non-admins.
+    context = Context(user_id=hass_read_only_user.id)
+    for action, data in ACTIONS.items():
+        with pytest.raises(Unauthorized):
+            await _call(hass, action, data, context=context)
+    assert not hub.pairing_active
+
+
+async def test_an_admin_user_can_open_and_close_the_pairing_window(
+    hass: HomeAssistant, hub, hass_admin_user
+) -> None:
+    context = Context(user_id=hass_admin_user.id)
+    await _call(hass, "start_pairing", {"duration": 60}, context=context)
+    assert hub.pairing_active
+    await _call(hass, "stop_pairing", context=context)
+    assert not hub.pairing_active
 
 
 async def test_pairing_window_opens_and_closes(hass: HomeAssistant, hub) -> None:
