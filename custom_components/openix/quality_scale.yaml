@@ -7,7 +7,7 @@ rules:
   # Bronze
   action-setup:
     status: done
-    comment: The four actions are registered in async_setup and resolve the loaded entry.
+    comment: The four actions are registered in async_setup (admin-only, via async_register_admin_service) and resolve the loaded entry.
   appropriate-polling:
     status: exempt
     comment: Nothing is polled; purifiers push reports over a persistent local connection.
