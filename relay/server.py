@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import hmac
 import ipaddress
 import json
 import logging
@@ -26,7 +27,7 @@ import os
 import secrets
 import time
 from collections import defaultdict, deque
-from collections.abc import Collection
+from collections.abc import Awaitable, Callable, Collection
 from pathlib import Path
 from typing import Any
 
@@ -525,7 +526,25 @@ def _upstream_failure(ref: str) -> web.Response:
 def create_app(state: RelayState | None = None) -> web.Application:
     """Create the aiohttp web application."""
     relay = state or RelayState()
-    app = web.Application(client_max_size=32768)
+    # Optional private access key, the same gate as the Worker's (relay/worker/src/index.js): when
+    # set, every request except GET /health must carry it in X-Openix-Key. Empty or unset leaves the
+    # relay public. Neither the key nor a caller's header value is ever logged.
+    access_key = os.environ.get("OPENIX_ACCESS_KEY", "")
+
+    @web.middleware
+    async def access_key_gate(
+        request: web.Request, handler: Callable[[web.Request], Awaitable[web.StreamResponse]]
+    ) -> web.StreamResponse:
+        if access_key and not (request.method == "GET" and request.path == "/health"):
+            provided = request.headers.get("X-Openix-Key", "")
+            # compare_digest on bytes: constant time for equal lengths, and no str/ASCII restriction.
+            if not hmac.compare_digest(
+                provided.encode("utf-8", "surrogateescape"), access_key.encode("utf-8", "surrogateescape")
+            ):
+                return web.json_response({"error": "Unauthorized"}, status=401)
+        return await handler(request)
+
+    app = web.Application(client_max_size=32768, middlewares=[access_key_gate])
     app["relay"] = relay
     app.on_startup.append(relay.startup)
     app.on_cleanup.append(relay.shutdown)

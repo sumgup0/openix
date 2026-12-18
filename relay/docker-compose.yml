@@ -31,6 +31,8 @@ services:
       # Leave empty unless the proxy in front is Cloudflare (e.g. cloudflared) and always
       # overwrites this header; any other proxy passes a client-set copy straight through.
       OPENIX_CLIENT_IP_HEADER: ""
+      # Optional private relay: when set, every request except GET /health needs this key in X-Openix-Key.
+      # OPENIX_ACCESS_KEY: ${OPENIX_ACCESS_KEY:-}
     volumes:
       - ./data:/data
     read_only: true
