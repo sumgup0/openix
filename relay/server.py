@@ -225,10 +225,20 @@ def verify_signed_csr(
     except Exception as err:  # noqa: BLE001
         raise ValueError("Invalid PEM CSR") from err
 
-    if not csr.is_signature_valid:
+    # cryptography loads a CSR lazily, so these reads can still fail on attacker-shaped input, and
+    # not always with ValueError (an unknown key algorithm OID raises UnsupportedAlgorithm). The
+    # handler only maps ValueError to 400; anything else would be an anonymous 500 with a traceback.
+    try:
+        signature_valid = csr.is_signature_valid
+    except Exception as err:  # noqa: BLE001
+        raise ValueError("Invalid PEM CSR") from err
+    if not signature_valid:
         raise ValueError("CSR self-signature is invalid")
 
-    csr_pub = csr.public_key()
+    try:
+        csr_pub = csr.public_key()
+    except Exception as err:  # noqa: BLE001
+        raise ValueError("Invalid PEM CSR") from err
     if not isinstance(csr_pub, rsa.RSAPublicKey) or csr_pub.key_size != 2048:
         raise ValueError("CSR must use an RSA-2048 key (required by Winix C545)")
 
@@ -249,6 +259,9 @@ def verify_signed_csr(
         san = csr.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
     except x509.ExtensionNotFound as err:
         raise ValueError("CSR must include a SubjectAlternativeName extension") from err
+    except Exception as err:  # noqa: BLE001
+        # e.g. x509.DuplicateExtension or x509.UnsupportedGeneralNameType (x400Address SAN).
+        raise ValueError("Invalid PEM CSR") from err
 
     dns_names = [n.lower() for n in san.get_values_for_type(x509.DNSName)]
     # len(san) == 1 also rejects e-mail/URI/other SAN types that the Worker (hasNonDnsSan) and
