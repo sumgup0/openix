@@ -17,10 +17,11 @@ import contextlib
 from dataclasses import dataclass, field
 import json
 import logging
+import re
 import socket
 import ssl
 import time
-from typing import Any
+from typing import Any, NoReturn
 
 from .certs import OpenixCertStore
 from .const import (
@@ -69,6 +70,13 @@ from .protocol import (
 
 _LOGGER = logging.getLogger(__name__)
 
+# A purifier id ends up in MQTT topics, HA unique ids, registry identifiers and dispatcher
+# signal names, so only a conservative shape is accepted: ASCII letters/digits first, then
+# letters, digits and `_ . : -`, at most 64 characters. That covers the hex-MAC-plus-suffix
+# shape the tests model (`AABBCC112233_edge`) with room to spare, and keeps MQTT wildcards,
+# topic separators, whitespace, control and non-ASCII characters out.
+DEVICE_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}")
+
 
 class OpenixCommandError(Exception):
     """A purifier command could not be delivered or was not confirmed by the purifier.
@@ -80,6 +88,10 @@ class OpenixCommandError(Exception):
     def __init__(self, reason: str, message: str) -> None:
         super().__init__(message)
         self.reason = reason
+
+
+class _BindRefused(Exception):
+    """A session asked to speak for a purifier its client certificate does not belong to."""
 
 
 @dataclass
@@ -188,6 +200,11 @@ def _mac_from_cn(cn: str) -> str:
     return ""
 
 
+def _bare_mac(value: str) -> str:
+    """Upper-case hex digits only, so `AA:BB:..`, `aa:bb:..` and `aabb..` compare equal."""
+    return "".join(ch for ch in value.upper() if ch in "0123456789ABCDEF")
+
+
 def _configure_client_socket(raw_sock: Any) -> None:
     """Enable low-latency TCP_NODELAY and fast dead-peer detection via TCP keepalive."""
     if raw_sock is None:
@@ -222,6 +239,7 @@ class OpenixMqttServer:
         on_device_update: Callable[[OpenixDevice], None] | None = None,
         on_pairing_device_connected: Callable[[OpenixDevice], None] | None = None,
         on_power_outage_boot: Callable[[OpenixDevice, PowerOutageSnapshot], None] | None = None,
+        allow_new_device: Callable[[], bool] | None = None,
     ) -> None:
         self._certs = cert_store
         self.bind_host = bind_host
@@ -230,6 +248,9 @@ class OpenixMqttServer:
         self._on_device_update = on_device_update
         self._on_pairing_device_connected = on_pairing_device_connected
         self._on_power_outage_boot = on_power_outage_boot
+        # Asked when an unknown purifier id tries to bind; None allows it (standalone use).
+        # Home Assistant only allows it while the pairing window is open.
+        self._allow_new_device = allow_new_device
         self.devices: dict[str, OpenixDevice] = {}
         self._server: asyncio.AbstractServer | None = None
         self._active_tasks: set[asyncio.Task[Any]] = set()
@@ -417,26 +438,40 @@ class OpenixMqttServer:
                 if pkt_type == MQTT_SUBSCRIBE:
                     pid, topics = parse_mqtt_subscribe(body)
                     return_codes: list[int] = []
+                    refused = False
                     for topic, qos in topics:
                         m = CONTROL_TOPIC_RE.match(topic)
-                        if m:
+                        if m and refused:
+                            # After a refusal nothing else in this packet may bind
+                            return_codes.append(0x80)
+                        elif m:
                             group_id, dev_id = m.group(1), m.group(2)
+                            try:
+                                bound_device = self._bind_device(
+                                    device_id=dev_id,
+                                    device_group=group_id,
+                                    control_topic=topic,
+                                    writer=writer,
+                                    peer_ip=peer_ip,
+                                    client_cn=client_cn,
+                                    mac_hint=mac_hint,
+                                    bound_device=bound_device,
+                                )
+                            except _BindRefused as err:
+                                refused = True
+                                reason = f"refused: {err}"
+                                return_codes.append(0x80)
+                                continue
                             control_topic = topic
-                            bound_device = self._bind_device(
-                                device_id=dev_id,
-                                device_group=group_id,
-                                control_topic=topic,
-                                writer=writer,
-                                peer_ip=peer_ip,
-                                client_cn=client_cn,
-                                mac_hint=mac_hint,
-                            )
                             return_codes.append(min(qos, 1))
                         else:
                             _LOGGER.warning("Rejected unexpected MQTT subscribe topic: %s", topic)
                             return_codes.append(0x80)
                     writer.write(build_mqtt_suback(pid, return_codes))
                     await writer.drain()
+                    if refused:
+                        # Never leave an unauthorized mTLS session open
+                        break
                     continue
 
                 if pkt_type == MQTT_PUBLISH:
@@ -448,16 +483,20 @@ class OpenixMqttServer:
                         writer.write(build_mqtt_pubrec(pid))
                         await writer.drain()
 
-                    bound_device = self._handle_publish(
-                        topic=topic,
-                        payload=payload,
-                        bound_device=bound_device,
-                        control_topic=control_topic,
-                        writer=writer,
-                        peer_ip=peer_ip,
-                        client_cn=client_cn,
-                        mac_hint=mac_hint,
-                    )
+                    try:
+                        bound_device = self._handle_publish(
+                            topic=topic,
+                            payload=payload,
+                            bound_device=bound_device,
+                            control_topic=control_topic,
+                            writer=writer,
+                            peer_ip=peer_ip,
+                            client_cn=client_cn,
+                            mac_hint=mac_hint,
+                        )
+                    except _BindRefused as err:
+                        reason = f"refused: {err}"
+                        break
                     continue
 
         except asyncio.TimeoutError:
@@ -505,17 +544,67 @@ class OpenixMqttServer:
                 self._notify(lost)
             await self._close_writer(writer)
 
+    def _bind_refusal(
+        self, device_id: str, mac_hint: str, bound_device: OpenixDevice | None
+    ) -> str | None:
+        """Why this session may not speak for `device_id`, or None when it may.
+
+        The client certificate CN names exactly one purifier (`certs.mint_purifier_credentials`),
+        and the MAC it carries is what the broker remembers per purifier (`mac_hint`, persisted
+        by the hub). Without this check any holder of any Local Device CA certificate could take
+        over another purifier's id or create purifiers at will.
+        """
+        if bound_device is not None and bound_device.device_id != device_id:
+            return "session is already bound to another purifier"
+        if not mac_hint:
+            return "client certificate does not name a purifier"
+        dev = self.devices.get(device_id)
+        if dev is None:
+            if self._allow_new_device is not None and not self._allow_new_device():
+                return "unknown purifier while new devices are not allowed (no pairing window)"
+            return None
+        if dev.mac_hint and _bare_mac(dev.mac_hint) != _bare_mac(mac_hint):
+            return "client certificate belongs to another purifier"
+        # A known purifier without a stored MAC (saved before MACs were recorded) adopts this
+        # one: trust on first use. The hub persists it because `mac_hint` is in its save signature.
+        return None
+
+    @staticmethod
+    def _refuse(device_id: object, peer_ip: str, client_cn: str, refusal: str) -> NoReturn:
+        """Log one bounded, repr-escaped line and refuse the bind (the caller closes the session)."""
+        shown = device_id[:80] if isinstance(device_id, str) else type(device_id).__name__
+        _LOGGER.warning(
+            "Refused purifier session from %s (cn=%r, device_id=%r): %s",
+            peer_ip,
+            client_cn[:80],
+            shown,
+            refusal,
+        )
+        raise _BindRefused(refusal)
+
     def _bind_device(
         self,
         *,
-        device_id: str,
+        device_id: object,
         device_group: str,
         control_topic: str,
         writer: asyncio.StreamWriter,
         peer_ip: str,
         client_cn: str,
         mac_hint: str,
+        bound_device: OpenixDevice | None = None,
     ) -> OpenixDevice:
+        """Bind this session to a purifier, or raise `_BindRefused` without touching any purifier.
+
+        Authorization runs before anything else, so a refused attempt never closes or disturbs
+        the session that legitimately holds the purifier.
+        """
+        if not isinstance(device_id, str) or not DEVICE_ID_RE.fullmatch(device_id):
+            self._refuse(device_id, peer_ip, client_cn, "malformed device id")
+        refusal = self._bind_refusal(device_id, mac_hint, bound_device)
+        if refusal is not None:
+            self._refuse(device_id, peer_ip, client_cn, refusal)
+
         is_new = device_id not in self.devices
         dev = self.devices.get(device_id)
         if dev is None:
@@ -596,6 +685,9 @@ class OpenixMqttServer:
         api_no = str(values.get("apiNo", ""))
         if not dev_id or not dev_group or model_id != "C545":
             return bound_device
+        if bound_device is not None and dev_id != bound_device.device_id:
+            # One connection speaks for one purifier; a report for another id is ignored
+            return bound_device
 
         suffix = f"{dev_group}/C545/{dev_id}"
         expected_control = f"Winix/Control/{suffix}"
@@ -603,8 +695,9 @@ class OpenixMqttServer:
             return bound_device
 
         if bound_device is None:
+            # No str() coercion: a non-string id is refused by `_bind_device`
             bound_device = self._bind_device(
-                device_id=str(dev_id),
+                device_id=dev_id,
                 device_group=str(dev_group),
                 control_topic=expected_control,
                 writer=writer,
