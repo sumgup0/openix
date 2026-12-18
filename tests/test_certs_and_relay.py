@@ -432,9 +432,63 @@ def test_relay_client_ip_ignores_client_supplied_forwarded_hops() -> None:
     # The proxy appended the real peer on the right; the left entry is attacker-chosen.
     spoofed = req("127.0.0.1", **{"X-Forwarded-For": "6.6.6.6, 203.0.113.9"})
     assert _client_ip(spoofed, trusted) == "203.0.113.9"
-    assert _client_ip(req("127.0.0.1", **{"CF-Connecting-IP": "203.0.113.9"}), trusted) == "203.0.113.9"
+    assert _client_ip(
+        req("127.0.0.1", **{"CF-Connecting-IP": "203.0.113.9"}), trusted, client_ip_header="CF-Connecting-IP"
+    ) == "203.0.113.9"
     # A direct (untrusted) peer cannot pick its own identity with headers.
     assert _client_ip(req("198.51.100.4", **{"X-Forwarded-For": "6.6.6.6"}), trusted) == "198.51.100.4"
+
+
+def _req(remote: str, **headers: str) -> types.SimpleNamespace:
+    return types.SimpleNamespace(remote=remote, headers=headers)
+
+
+def test_relay_client_ip_trusts_proxies_given_as_cidr_networks() -> None:
+    # Behind the shipped docker-compose the container sees the Docker bridge gateway, not loopback.
+    assert _client_ip(_req("172.18.0.1", **{"X-Forwarded-For": "203.0.113.9"}), {"172.16.0.0/12"}) == "203.0.113.9"
+    assert _client_ip(
+        _req("172.18.0.1", **{"X-Forwarded-For": "6.6.6.6, 203.0.113.9, 172.18.0.5"}), {"172.16.0.0/12"}
+    ) == "203.0.113.9"
+    assert _client_ip(_req("2001:db8::7", **{"X-Forwarded-For": "203.0.113.9"}), {"2001:db8::/32"}) == "203.0.113.9"
+
+
+def test_relay_client_ip_header_is_ignored_unless_explicitly_enabled() -> None:
+    trusted = {"127.0.0.1"}
+    # A proxy that is not Cloudflare passes a client-set CF-Connecting-IP straight through.
+    assert _client_ip(_req("127.0.0.1", **{"CF-Connecting-IP": "6.6.6.6"}), trusted) == "127.0.0.1"
+    assert _client_ip(
+        _req("127.0.0.1", **{"CF-Connecting-IP": "6.6.6.6", "X-Forwarded-For": "203.0.113.9"}), trusted
+    ) == "203.0.113.9"
+    # Enabled, it is still believed only from a trusted proxy.
+    enabled = {"client_ip_header": "CF-Connecting-IP"}
+    assert _client_ip(_req("198.51.100.4", **{"CF-Connecting-IP": "6.6.6.6"}), trusted, **enabled) == "198.51.100.4"
+
+
+def test_relay_client_ip_values_that_are_not_ips_fall_back_to_the_peer() -> None:
+    trusted = {"127.0.0.1"}
+    assert _client_ip(_req("127.0.0.1", **{"X-Forwarded-For": "not-an-ip"}), trusted) == "127.0.0.1"
+    assert _client_ip(
+        _req("127.0.0.1", **{"CF-Connecting-IP": "junk"}), trusted, client_ip_header="CF-Connecting-IP"
+    ) == "127.0.0.1"
+
+
+def test_relay_trusted_proxies_and_client_ip_header_come_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("OPENIX_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("OPENIX_TRUSTED_PROXIES", raising=False)
+    monkeypatch.delenv("OPENIX_CLIENT_IP_HEADER", raising=False)
+    default = RelayState()
+    assert default.trusted_proxies == {"127.0.0.1", "::1"}
+    assert default.client_ip_header == ""
+    monkeypatch.setenv("OPENIX_TRUSTED_PROXIES", " 172.16.0.0/12 , ::1 ")
+    monkeypatch.setenv("OPENIX_CLIENT_IP_HEADER", "CF-Connecting-IP")
+    custom = RelayState()
+    assert custom.trusted_proxies == {"172.16.0.0/12", "::1"}
+    assert custom.client_ip_header == "CF-Connecting-IP"
+    monkeypatch.setenv("OPENIX_TRUSTED_PROXIES", "proxy.local")
+    with pytest.raises(ValueError, match="OPENIX_TRUSTED_PROXIES"):
+        RelayState()
 
 
 class _StubRelay:
@@ -443,6 +497,7 @@ class _StubRelay:
     base_domain = "ox.15ch.uk"
     directory_url = "https://acme.invalid/directory"
     trusted_proxies = {"127.0.0.1"}
+    client_ip_header = ""
     _account_url = "https://acme.invalid/acct/1"
 
     def __init__(self, issue_error: BaseException | None = None) -> None:
