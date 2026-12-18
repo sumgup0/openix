@@ -787,6 +787,28 @@ function kvCounters(kv) {
   };
 }
 
+/** 16 hex characters that let the operator find a failure in the logs. */
+function randomRef() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Compare a caller-supplied secret without leaking where it first differs: both sides are
+ * hashed to equal-length digests, which are then compared without an early exit.
+ */
+async function secretsEqual(provided, expected) {
+  const enc = new TextEncoder();
+  const [a, b] = await Promise.all([
+    crypto.subtle.digest("SHA-256", enc.encode(provided)),
+    crypto.subtle.digest("SHA-256", enc.encode(expected)),
+  ]);
+  const x = new Uint8Array(a);
+  const y = new Uint8Array(b);
+  let diff = 0;
+  for (let i = 0; i < x.length; i++) diff |= x[i] ^ y[i];
+  return diff === 0;
+}
+
 function jsonResp(obj, status = 200) {
   return new Response(JSON.stringify(obj), {
     status,
@@ -846,7 +868,7 @@ export default {
     // Optional private access key gate (off by default for public relay)
     if (env.OPENIX_ACCESS_KEY) {
       const provided = request.headers.get("X-Openix-Key") || "";
-      if (provided !== env.OPENIX_ACCESS_KEY) {
+      if (!(await secretsEqual(provided, String(env.OPENIX_ACCESS_KEY)))) {
         return jsonResp({ error: "Unauthorized" }, 401);
       }
     }
@@ -941,7 +963,12 @@ export default {
       try {
         issued = await issueViaAcme(env, verified.hostname, verified.csrDer);
       } catch (err) {
-        return jsonResp({ error: err.message }, 502);
+        // Upstream ACME errors carry account and order detail that is the operator's business,
+        // not an anonymous caller's: the caller gets a generic message with a short reference,
+        // and the full detail is logged under that reference (wrangler tail).
+        const ref = randomRef();
+        console.error(`[openix-relay] issuance failed for ${verified.hostname} (ref ${ref}): ${err?.message ?? err}`);
+        return jsonResp({ error: `Certificate issuance failed upstream; try again later (ref ${ref})`, ref }, 502);
       }
       return jsonResp(issued, 200);
     }

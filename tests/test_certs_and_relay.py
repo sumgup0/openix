@@ -700,6 +700,29 @@ def test_relay_forged_signature_cannot_burn_another_installations_bucket() -> No
     assert [status for status, _ in results] == [400, 400, 502]
 
 
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [
+        (AcmeError('ACME newOrder failed (403): {"detail": "account 7731 is suspended: SECRET-UPSTREAM"}'), 502),
+        (RuntimeError("SECRET-UPSTREAM internal state"), 500),
+    ],
+    ids=["acme-error", "unexpected"],
+)
+def test_relay_issue_failures_hide_upstream_detail_behind_a_correlation_id(
+    caplog: pytest.LogCaptureFixture, error: BaseException, status: int
+) -> None:
+    id_key, host = _relay_identity()
+    body = json.dumps(_signed_issue(id_key, _csr(host, [x509.DNSName(host)])))
+    with caplog.at_level("WARNING", logger="openix.relay"):
+        [(got_status, payload)] = asyncio.run(_post_issues(_StubRelay(error), [(body, {})]))
+    assert got_status == status
+    assert "SECRET-UPSTREAM" not in json.dumps(payload)
+    ref = payload["ref"]
+    assert len(ref) == 16 and ref in payload["error"]
+    logged = "\n".join(r.getMessage() + (r.exc_text or "") for r in caplog.records)
+    assert ref in logged and "SECRET-UPSTREAM" in logged
+
+
 def test_relay_private_files_are_0600_and_replaced_atomically(tmp_path: Path) -> None:
     target = tmp_path / "account.key"
     _write_private_file(target, "one")

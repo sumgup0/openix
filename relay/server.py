@@ -23,6 +23,7 @@ import ipaddress
 import json
 import logging
 import os
+import secrets
 import time
 from collections import defaultdict, deque
 from collections.abc import Collection
@@ -486,6 +487,13 @@ def _client_ip(
     return remote
 
 
+def _upstream_failure(ref: str) -> web.Response:
+    return web.json_response(
+        {"error": f"Certificate issuance failed upstream; try again later (ref {ref})", "ref": ref},
+        status=502,
+    )
+
+
 def create_app(state: RelayState | None = None) -> web.Application:
     """Create the aiohttp web application."""
     relay = state or RelayState()
@@ -562,15 +570,25 @@ def create_app(state: RelayState | None = None) -> web.Application:
 
         try:
             result = await relay.issue(hostname, csr_der)
+        # Upstream ACME errors carry account and order detail that is the operator's business,
+        # not an anonymous caller's: the caller gets a generic message with a short reference,
+        # and the full detail is logged under that reference.
         except AcmeError as err:
-            _LOGGER.warning("Issuance failed for %s: %s", hostname, err)
-            return web.json_response({"error": str(err)}, status=502)
+            ref = secrets.token_hex(8)
+            _LOGGER.warning("Issuance failed for %s (ref %s): %s", hostname, ref, err)
+            return _upstream_failure(ref)
         except (aiohttp.ClientError, asyncio.TimeoutError) as err:
-            _LOGGER.warning("ACME server unreachable while issuing for %s: %s", hostname, err)
-            return web.json_response({"error": "ACME server unreachable or timed out"}, status=502)
-        except Exception as err:  # noqa: BLE001
-            _LOGGER.exception("Unexpected issuance error for %s", hostname)
-            return web.json_response({"error": "Internal issuance error"}, status=500)
+            ref = secrets.token_hex(8)
+            _LOGGER.warning(
+                "ACME server unreachable while issuing for %s (ref %s): %r", hostname, ref, err
+            )
+            return _upstream_failure(ref)
+        except Exception:  # noqa: BLE001
+            ref = secrets.token_hex(8)
+            _LOGGER.exception("Unexpected issuance error for %s (ref %s)", hostname, ref)
+            return web.json_response(
+                {"error": f"Internal issuance error (ref {ref})", "ref": ref}, status=500
+            )
 
         _LOGGER.info("Issued Amazon Root CA 1 cert for %s (expires %s)", hostname, result["not_after"])
         return web.json_response(result, status=200)
