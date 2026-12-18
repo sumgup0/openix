@@ -136,6 +136,24 @@ async def test_known_device_without_a_stored_mac_adopts_the_first_certificate(ri
     assert dev.writer is owner.writer and dev.mac_hint == OWN_MAC
 
 
+@scenario()
+async def test_first_use_adoption_never_displaces_a_live_session(rig: Rig) -> None:
+    # A known purifier without a stored MAC whose live session has no certificate MAC
+    # (e.g. bound before this check existed): a newcomer must not take it over by "adopting".
+    rig.server.seed_device(DEV)
+    dev = dev_of(rig)
+    live = Link(rig.server)
+    await live.attach()
+    dev.mac_hint = ""  # model the pre-upgrade live session: connected, nothing stored yet
+
+    newcomer = Link(rig.server, cn=OTHER_CN)
+    await newcomer.connect()
+    assert await newcomer.subscribe() == [0x80]
+    await ended(newcomer)
+    assert dev.writer is live.writer and dev.connected and not live.writer.closed
+    assert dev.mac_hint == ""
+
+
 # ------------------------------------------------------------------ rogue devices (bug 6)
 
 
