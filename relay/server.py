@@ -435,7 +435,18 @@ class RelayState:
         if not self.directory_url:
             _LOGGER.warning("OPENIX_ACME_DIRECTORY not set; /v1/issue will return 503")
             return
-        self._account_key = self._load_or_create_account_key()
+        try:
+            self._account_key = self._load_or_create_account_key()
+        except OSError as err:
+            # Usually a fresh Docker host: the bind-mounted ./data is created root-owned and the
+            # container runs as uid 10001. One readable line beats a startup traceback loop.
+            _LOGGER.error(
+                "Cannot read or write the ACME account key %s (%s); the data directory %s must be "
+                "writable by uid 10001 (on the host: mkdir -p data && sudo chown 10001:10001 data)",
+                self.account_key_path, err.strerror or err, self.data_dir,
+            )
+            await self.shutdown(_app)
+            raise SystemExit(1) from None
         self._account_url = self._load_account_url()
         try:
             await self._ensure_account()
