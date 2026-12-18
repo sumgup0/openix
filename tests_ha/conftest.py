@@ -184,9 +184,17 @@ def online(
     """Connect the fake purifier and let it report the given attributes (a full A210)."""
 
     async def _online(**attrs: str) -> FakePurifier:
-        await purifier.connect()
-        await purifier.report(**attrs)
-        await wait_for(lambda: hub.devices[DEVICE_ID].has_status, message="first A210")
+        # A purifier the hub does not know yet may only join through a pairing window
+        # (the broker refuses unknown ids otherwise); close it again once the unit is in.
+        if DEVICE_ID not in hub.devices:
+            await hub.async_start_pairing()
+        try:
+            await purifier.connect()
+            await purifier.report(**attrs)
+            await wait_for(lambda: hub.devices[DEVICE_ID].has_status, message="first A210")
+        finally:
+            if hub.pairing_active:
+                await hub.async_stop_pairing()
         await hass.async_block_till_done()
         return purifier
 

@@ -129,9 +129,11 @@ async def test_a_purifier_that_goes_silent_is_logged_once_when_its_session_times
 
     monkeypatch.setattr(mqtt_server, "MAX_CLIENT_IDLE_TIMEOUT_S", 0.5)
     caplog.set_level(logging.INFO, logger=OPENIX_LOGGER)
+    await hub.async_start_pairing()  # a new purifier only joins through a pairing window
     await purifier.connect()
     await purifier.report(A02="1", A03="02", A04="03")
     await wait_for(lambda: hub.devices[DEVICE_ID].has_status, message="first A210")
+    await hub.async_stop_pairing()
     connected_id = entities.id("binary_sensor", "connected")
 
     mark = len(caplog.records)
