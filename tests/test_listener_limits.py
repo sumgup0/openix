@@ -18,7 +18,7 @@ import ssl
 from typing import Any
 
 import pytest
-from stream_helpers import connect_packet, control_topic, settle, subscribe_packet
+from stream_helpers import FakeWriter, connect_packet, control_topic, settle, subscribe_packet
 from test_servers_e2e import _https_get, _MemoryStore, _seed_test_server_cert
 
 import openix.auth_server as auth_mod
@@ -246,6 +246,42 @@ def test_stopping_mid_handshake_is_quick_and_a_restart_begins_with_every_slot_fr
             assert await count_refused(held) == per_host + 1
             await net.server.async_start()
             assert await count_refused(await net.idles(per_host)) == 0
+
+    asyncio.run(go())
+
+
+def test_a_connection_cancelled_before_its_handshake_starts_leaves_no_slot_behind() -> None:
+    class Transport:
+        aborted = False
+
+        def pause_reading(self) -> None:
+            pass
+
+        def abort(self) -> None:
+            self.aborted = True
+
+    async def never(_reader: Any, _writer: Any) -> None:
+        raise AssertionError("a connection without TLS must not reach the handler")
+
+    async def go() -> None:
+        only_one = mqtt_mod.ListenerLimits(1, 1, 1, 1)
+        gate = mqtt_mod.TlsGate(only_one, lambda _message: None)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        for _ in range(3):
+            writer = FakeWriter()
+            writer.transport = Transport()  # type: ignore[assignment]
+            task = gate.accept(
+                asyncio.StreamReader(),
+                writer,  # type: ignore[arg-type]
+                ssl_ctx=ctx,
+                handler=never,
+                handshake_timeout_s=45.0,
+            )
+            assert task is not None  # refused here if the previous round had kept its slot
+            task.cancel()  # before the event loop ever ran it
+            await asyncio.wait([task])
+            await asyncio.sleep(0)
+            assert writer.transport.aborted
 
     asyncio.run(go())
 

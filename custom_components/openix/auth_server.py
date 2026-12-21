@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+import functools
 import json
 import logging
 import re
@@ -23,7 +24,8 @@ import time
 from typing import Any
 
 from .certs import OpenixCertStore
-from .const import DEFAULT_HANDSHAKE_TIMEOUT_S
+from .const import DEFAULT_HANDSHAKE_TIMEOUT_S, SOCKET_CLOSE_TIMEOUT_S
+from .mqtt_server import ListenerLimits, TlsGate
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -32,6 +34,15 @@ _AUTH_PATH_RE = re.compile(r"^/auth/register/auth/([0-9A-Fa-f]{12})/([A-Za-z0-9_
 _TOKEN_ALPHABET = string.ascii_uppercase + string.digits
 _TOKEN_TTL_S = 300.0
 _MAX_PENDING_TOKENS = 64  # LAN noise must not be able to grow the token table without bound
+
+# Half of the broker's limits (sizing reasons are at `BROKER_LIMITS`). Pairing is one unit at a
+# time in the wizard, each unit makes two short connections one after the other, and the listener
+# exists only while a pairing window is open: 8 handshakes per address is still four units behind
+# one router with a stale attempt each. No client certificate is asked for here, so a finished
+# handshake proves nothing; what frees those connections is the 15 s request timeout.
+AUTH_LIMITS = ListenerLimits(
+    connections=32, connections_per_host=16, handshakes=16, handshakes_per_host=8
+)
 
 
 def _printable(text: str, limit: int = 80) -> str:
@@ -75,6 +86,8 @@ class OpenixAuthServer:
         self._server: asyncio.AbstractServer | None = None
         self._tokens: dict[str, tuple[str, float]] = {}  # mac_upper -> (token, expires_at)
         self._active_writers: set[asyncio.StreamWriter] = set()
+        self._tasks: set[asyncio.Task[None]] = set()
+        self._gate = TlsGate(AUTH_LIMITS, lambda message: self._emit("warning", message))
         self._lifecycle_lock = asyncio.Lock()
 
     @property
@@ -98,12 +111,11 @@ class OpenixAuthServer:
                 return
             ssl_ctx = await self._certs.async_build_ssl_context(require_client_cert=False)
             try:
+                # Plain TCP here on purpose: `TlsGate` starts TLS on every connection it lets in
                 self._server = await asyncio.start_server(
-                    self._handle_client,
+                    functools.partial(self._client_connected, ssl_ctx),
                     host=self.bind_host,
                     port=self.port,
-                    ssl=ssl_ctx,
-                    ssl_handshake_timeout=DEFAULT_HANDSHAKE_TIMEOUT_S,
                     reuse_address=True,
                 )
             except OSError as err:
@@ -135,11 +147,34 @@ class OpenixAuthServer:
             for w in list(self._active_writers):
                 await self._close_writer(w)
             self._active_writers.clear()
+            # Connections still in their handshake are not in `_active_writers` yet
+            tasks = list(self._tasks)
+            for task in tasks:
+                task.cancel()
+            if tasks:
+                await asyncio.wait(tasks, timeout=SOCKET_CLOSE_TIMEOUT_S)
             try:
                 await asyncio.wait_for(server.wait_closed(), timeout=2.0)
             except Exception:  # noqa: BLE001
                 pass
             self._emit("info", "Local pairing server closed.", None)
+
+    def _client_connected(
+        self,
+        ssl_ctx: ssl.SSLContext,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+    ) -> None:
+        task = self._gate.accept(
+            reader,
+            writer,
+            ssl_ctx=ssl_ctx,
+            handler=self._handle_client,
+            handshake_timeout_s=DEFAULT_HANDSHAKE_TIMEOUT_S,
+        )
+        if task is not None:
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
 
     async def _handle_client(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter

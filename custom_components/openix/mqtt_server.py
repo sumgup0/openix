@@ -7,21 +7,23 @@ Supports multiple C545 units simultaneously with:
 - TCP_NODELAY + serialized per-device QoS 1 A211 command queue for ~100 ms round-trip
 - Per-purifier operations whose intermediate A210 reports are coalesced into one update
 - Listener restart on certificate renewal (new TLS context is built before the old one stops)
+- Caps on open connections and unfinished TLS handshakes, overall and per source address
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 import contextlib
 from dataclasses import dataclass, field
+import functools
 import json
 import logging
 import re
 import socket
 import ssl
 import time
-from typing import Any, NoReturn
+from typing import Any, NoReturn, cast
 
 from .certs import OpenixCertStore
 from .const import (
@@ -299,6 +301,140 @@ def _configure_client_socket(raw_sock: Any) -> None:
             pass
 
 
+@dataclass(frozen=True)
+class ListenerLimits:
+    """How much of a TLS listener may be in use at once, overall and by one source address."""
+
+    connections: int
+    connections_per_host: int
+    handshakes: int
+    handshakes_per_host: int
+
+
+# Sizing (2026-12-21). A purifier needs about 14.5 s for its handshake and may use up to 45 s, so
+# after a power cut every unit in the house is handshaking at the same time, and a unit that gave
+# up and retried can briefly hold two slots. A household has a handful of units, but they can all
+# arrive from one address (a masquerading router between VLANs, a container bridge), so the
+# per-address handshake cap alone has to fit all of them: 16 is eight units with a stale attempt
+# each. The overall cap is twice that, so one misbehaving host can never use the whole budget.
+# Connections are twice the handshakes: a client without a valid certificate never gets past the
+# handshake, so at least half of the connection budget stays free for real sessions.
+# Cost ceiling: asyncio allocates a 256 KiB read buffer per TLS connection (measured on Python
+# 3.14.3: `SSLProtocol.max_size`), so 64 connections are about 16 MiB.
+BROKER_LIMITS = ListenerLimits(
+    connections=64, connections_per_host=32, handshakes=32, handshakes_per_host=16
+)
+
+# A flood of refused connections must not become a flood of log lines
+REFUSAL_LOG_INTERVAL_S = 60.0
+
+
+@dataclass(eq=False)
+class _Slot:
+    host: str
+    handshaking: bool = True
+
+
+class TlsGate:
+    """Admits plain TCP connections within `ListenerLimits` and only then starts TLS on them.
+
+    `asyncio.start_server(ssl=...)` tells the application about a connection only once its
+    handshake has succeeded, so pending handshakes can be neither counted nor refused there.
+    The listeners therefore accept plain TCP and hand every connection to `accept`, which
+    refuses it before any TLS work is done or upgrades it with the listener's TLS context.
+    The connection handler never sees a connection whose handshake did not complete.
+    """
+
+    def __init__(self, limits: ListenerLimits, warn: Callable[[str], None]) -> None:
+        self._limits = limits
+        self._warn = warn
+        self._slots: set[_Slot] = set()
+        self._refused = 0  # since the last log line
+        self._last_warning: float | None = None
+
+    def _refusal(self, host: str) -> str | None:
+        """Why a new connection from `host` may not come in now, or None when it may."""
+        limits = self._limits
+        same_host = [slot for slot in self._slots if slot.host == host]
+        if len(same_host) >= limits.connections_per_host:
+            return "too many open connections from this address"
+        if sum(slot.handshaking for slot in same_host) >= limits.handshakes_per_host:
+            return "too many unfinished TLS handshakes from this address"
+        if len(self._slots) >= limits.connections:
+            return "too many open connections"
+        if sum(slot.handshaking for slot in self._slots) >= limits.handshakes:
+            return "too many unfinished TLS handshakes"
+        return None
+
+    def _report(self, host: str, refusal: str) -> None:
+        self._refused += 1
+        now = time.monotonic()
+        if self._last_warning is not None and now - self._last_warning < REFUSAL_LOG_INTERVAL_S:
+            return
+        self._warn(
+            f"Refused {self._refused} connection(s) since the last such message, "
+            f"most recently from {host}: {refusal}"
+        )
+        self._refused = 0
+        self._last_warning = now
+
+    def accept(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        *,
+        ssl_ctx: ssl.SSLContext,
+        handler: Callable[[asyncio.StreamReader, asyncio.StreamWriter], Awaitable[None]],
+        handshake_timeout_s: float,
+        shutdown_timeout_s: float | None = None,
+    ) -> asyncio.Task[None] | None:
+        """Refuse the connection (None) or return the task that does its handshake and session.
+
+        Must be called straight from the `start_server` callback, not from a task: the
+        connection is not being read yet at that point, and it has to stay that way until TLS
+        is in place. The client speaks first, and a ClientHello that ends up in the plaintext
+        reader is lost to the handshake.
+        """
+        transport = cast(asyncio.Transport, writer.transport)
+        peer = writer.get_extra_info("peername")
+        host = str(peer[0]) if isinstance(peer, tuple) and peer else "unknown"
+        refusal = self._refusal(host)
+        if refusal is not None:
+            transport.abort()
+            self._report(host, refusal)
+            return None
+        transport.pause_reading()
+
+        slot = _Slot(host)
+        self._slots.add(slot)
+
+        async def serve() -> None:
+            try:
+                await writer.start_tls(
+                    ssl_ctx,
+                    ssl_handshake_timeout=handshake_timeout_s,
+                    ssl_shutdown_timeout=shutdown_timeout_s,
+                )
+            except Exception as err:  # noqa: BLE001
+                # Port scans, wrong certificates and timeouts all end here
+                _LOGGER.debug("TLS handshake with %s failed: %.200r", host, err)
+                transport.abort()
+                return
+            slot.handshaking = False
+            await handler(reader, writer)
+
+        def ended(task: asyncio.Task[None]) -> None:
+            # A callback, not a `finally` in `serve`: a task cancelled before its first step
+            # never runs any of its own code, and would keep its slot and socket for good.
+            self._slots.discard(slot)
+            if task.cancelled():
+                transport.abort()
+
+        task = asyncio.create_task(serve())
+        task.add_done_callback(ended)
+        return task
+
+
 class OpenixMqttServer:
     """Pure-Python multi-device TLS 1.2 mTLS MQTT 3.1.1 broker."""
 
@@ -330,6 +466,9 @@ class OpenixMqttServer:
         self.devices: dict[str, OpenixDevice] = {}
         self._server: asyncio.AbstractServer | None = None
         self._active_tasks: set[asyncio.Task[Any]] = set()
+        self._gate = TlsGate(
+            BROKER_LIMITS, lambda message: _LOGGER.warning("Openix MQTT broker: %s", message)
+        )
         self.command_timeout_s = DEFAULT_COMMAND_TIMEOUT_S
 
     @property
@@ -387,13 +526,11 @@ class OpenixMqttServer:
         )
 
     async def _async_listen(self, ssl_ctx: ssl.SSLContext) -> None:
+        # Plain TCP here on purpose: `TlsGate` starts TLS on every connection it lets in
         self._server = await asyncio.start_server(
-            self._client_connected,
+            functools.partial(self._client_connected, ssl_ctx),
             host=self.bind_host,
             port=self.port,
-            ssl=ssl_ctx,
-            ssl_handshake_timeout=DEFAULT_HANDSHAKE_TIMEOUT_S,
-            ssl_shutdown_timeout=SOCKET_CLOSE_TIMEOUT_S,
             reuse_address=True,
         )
         _LOGGER.info(
@@ -448,11 +585,22 @@ class OpenixMqttServer:
                 pass
 
     def _client_connected(
-        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+        self,
+        ssl_ctx: ssl.SSLContext,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
     ) -> None:
-        task = asyncio.create_task(self._handle_client(reader, writer))
-        self._active_tasks.add(task)
-        task.add_done_callback(self._active_tasks.discard)
+        task = self._gate.accept(
+            reader,
+            writer,
+            ssl_ctx=ssl_ctx,
+            handler=self._handle_client,
+            handshake_timeout_s=DEFAULT_HANDSHAKE_TIMEOUT_S,
+            shutdown_timeout_s=SOCKET_CLOSE_TIMEOUT_S,
+        )
+        if task is not None:
+            self._active_tasks.add(task)
+            task.add_done_callback(self._active_tasks.discard)
 
     async def _handle_client(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
