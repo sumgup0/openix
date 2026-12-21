@@ -2,8 +2,8 @@
   "config": {
     "step": {
       "user": {
-        "title": "Set Up Openix (Local Winix C545)",
-        "description": "Stock Winix C545 firmware requires an Amazon Root CA 1 TLS certificate. Choose Quick Setup (zero AWS account, your private key stays inside Home Assistant) or use your own domain.",
+        "title": "Set Up Openix (Local Winix Air Purifiers)",
+        "description": "Stock Winix Wi-Fi firmware requires an Amazon Root CA 1 TLS certificate. Choose Quick Setup (zero AWS account, your private key stays inside Home Assistant) or use your own domain.",
         "data": {
           "cert_mode": "Certificate & Domain Mode"
         },
@@ -166,12 +166,12 @@
       "init": {
         "title": "Openix Hub",
         "menu_options": {
-          "pair_purifier": "Pair a New Winix C545 Purifier (Guided Wizard)",
+          "pair_purifier": "Pair a New Winix Purifier (Guided Wizard)",
           "hub_settings": "Pairing Port & Certificate Status"
         }
       },
       "pair_purifier": {
-        "title": "Pair a Winix C545",
+        "title": "Pair a Winix Purifier",
         "description": "Home Assistant could not open the pairing window.\n\nDetails: {error_detail}\n\nSelect Submit to try again.",
         "data": {}
       },
@@ -272,6 +272,20 @@
       },
       "restore_after_power_loss": {
         "name": "Restore after power outage"
+      },
+      "child_lock": {
+        "name": "Child lock"
+      }
+    },
+    "select": {
+      "display_brightness": {
+        "name": "Display brightness",
+        "state": {
+          "off": "Off",
+          "low": "Low",
+          "medium": "Medium",
+          "high": "High"
+        }
       }
     },
     "sensor": {
@@ -280,8 +294,27 @@
         "state": {
           "good": "Good",
           "fair": "Fair",
-          "poor": "Poor"
+          "poor": "Poor",
+          "very_poor": "Very poor"
         }
+      },
+      "pm1": {
+        "name": "PM1.0"
+      },
+      "pm25": {
+        "name": "PM2.5"
+      },
+      "pm10": {
+        "name": "PM10"
+      },
+      "co2": {
+        "name": "CO2"
+      },
+      "fan_rpm": {
+        "name": "Fan speed (RPM)"
+      },
+      "air_purification_index": {
+        "name": "Air purification index"
       },
       "air_quality_raw": {
         "name": "Air quality sensor"
@@ -363,7 +396,7 @@
   "services": {
     "start_pairing": {
       "name": "Start purifier pairing",
-      "description": "Opens the temporary local HTTPS /auth endpoint so a Winix C545 can be paired directly to Home Assistant.",
+      "description": "Opens the temporary local HTTPS /auth endpoint so a Winix air purifier can be paired directly to Home Assistant.",
       "fields": {
         "duration": {
           "name": "Duration",
@@ -387,7 +420,7 @@
     },
     "send_attribute": {
       "name": "Send raw attribute (advanced)",
-      "description": "Sends a single Winix C545 A211 attribute/value pair directly to a connected purifier over local mTLS.",
+      "description": "Sends a single Winix A211 attribute/value pair directly to a connected purifier over local mTLS.",
       "fields": {
         "entity_id": {
           "name": "Purifier entity",

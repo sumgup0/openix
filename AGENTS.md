@@ -2,7 +2,7 @@
 
 ## What This Project Is
 
-**Openix** is a self-contained Home Assistant (HACS) integration and stateless certificate relay for 100% local, closed-case control of **Winix C545** air purifiers (I&C Technology `WFM60-SFP201`) over TLS 1.2 + strict local mTLS — without opening the case, flashing firmware, using the Winix Smart app, or creating a Winix account.
+**Openix** is a self-contained Home Assistant (HACS) integration and stateless certificate relay for 100% local, closed-case control of **Winix C545 and C710 (`C710_US`)** air purifiers (plus experimental auto-discovery support for other GEN2 `Air01` Winix Wi-Fi air purifiers) over TLS 1.2 + strict local mTLS — without opening the case, flashing firmware, using the Winix Smart app, or creating a Winix account.
 
 ## Repository Layout
 
