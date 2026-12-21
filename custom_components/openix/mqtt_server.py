@@ -98,10 +98,11 @@ def _valid_model_id(model_id: object) -> bool:
 
 
 class OpenixCommandError(Exception):
-    """A purifier command could not be delivered or was not confirmed by the purifier.
+    """A purifier command was not valid, could not be delivered or was not confirmed.
 
-    `reason` is machine readable (`offline`, `not_confirmed` or `unknown_device`) so the
-    Home Assistant layer can show a translated message; `str(err)` stays plain English.
+    `reason` is machine readable (`offline`, `not_confirmed`, `unknown_device` or
+    `unsupported_brightness`) so the Home Assistant layer can show a translated message;
+    `str(err)` stays plain English.
     """
 
     def __init__(self, reason: str, message: str) -> None:
@@ -1156,7 +1157,9 @@ class OpenixMqttServer:
     async def async_set_display_brightness(self, device_id: str, level: str) -> None:
         code = BRIGHTNESS_TO_CODE.get(level)
         if code is None:
-            raise ValueError(f"Unsupported display brightness: {level!r}")
+            raise OpenixCommandError(
+                "unsupported_brightness", f"Unsupported display brightness: {level!r}"
+            )
         async with self._operation(device_id) as dev:
             await self._step(dev, ATTR_DISPLAY_BRIGHTNESS, code)
 

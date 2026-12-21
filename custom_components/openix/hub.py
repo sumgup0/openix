@@ -58,6 +58,7 @@ _COMMAND_ERROR_KEYS = {
     "offline": "device_offline",
     "not_confirmed": "command_not_confirmed",
     "unknown_device": "unknown_device",
+    "unsupported_brightness": "unsupported_brightness",
 }
 
 
