@@ -11,10 +11,12 @@ import asyncio
 from collections.abc import AsyncIterator, Callable
 import contextlib
 from dataclasses import dataclass
+import gc
 import logging
 from pathlib import Path
 import socket
 import ssl
+import sys
 from typing import Any
 
 import pytest
@@ -248,6 +250,27 @@ def test_stopping_mid_handshake_is_quick_and_a_restart_begins_with_every_slot_fr
             assert await count_refused(await net.idles(per_host)) == 0
 
     asyncio.run(go())
+
+
+def test_closing_the_pairing_window_mid_handshake_leaves_no_stray_errors(
+    pki: Pki, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Waiting for the active connection gives the event loop time to tear down the sockets of the
+    # unfinished handshakes; asyncio then leaves their writers without a transport.
+    stray: list[str] = []
+    monkeypatch.setattr(sys, "unraisablehook", lambda args: stray.append(repr(args.exc_value)))
+
+    async def go() -> None:
+        async with auth(pki) as net:
+            await net.tls()
+            await net.idles(3)
+            await asyncio.sleep(0.2)
+            await asyncio.wait_for(net.server.async_stop(), 3)
+            await asyncio.sleep(0.1)
+            gc.collect()
+
+    asyncio.run(go())
+    assert stray == []
 
 
 def test_a_connection_cancelled_before_its_handshake_starts_leaves_no_slot_behind() -> None:
