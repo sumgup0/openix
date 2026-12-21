@@ -615,7 +615,7 @@ class OpenixMqttServer:
         mac_hint = _mac_from_cn(client_cn)
 
         _LOGGER.debug(
-            "Accepted mTLS connection from %s (client_cn=%s)", peer_ip, client_cn or "<none>"
+            "Accepted mTLS connection from %s (client_cn=%r)", peer_ip, client_cn[:80]
         )
 
         bound_device: OpenixDevice | None = None
@@ -701,7 +701,9 @@ class OpenixMqttServer:
                             control_topic = topic
                             return_codes.append(min(qos, 1))
                         else:
-                            _LOGGER.warning("Rejected unexpected MQTT subscribe topic: %s", topic)
+                            _LOGGER.warning(
+                                "Rejected unexpected MQTT subscribe topic: %r", topic[:80]
+                            )
                             return_codes.append(0x80)
                     writer.write(build_mqtt_suback(pid, return_codes))
                     await writer.drain()
@@ -969,7 +971,7 @@ class OpenixMqttServer:
             return bound_device
 
         _LOGGER.debug(
-            "Winix %s %s event %s attrs=%s",
+            "Winix %s %s event %.40r attrs=%.400r",
             bound_device.model_id,
             bound_device.device_id,
             api_no,
