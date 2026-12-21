@@ -255,6 +255,47 @@ def test_pair_py_sends_exact_credentials(tmp_path: Path, ssid: str, password: st
     assert srv.received["dp0400"] == {"ssid": ssid, "password": password, "bssid": HOME_BSSID}
 
 
+def _rkey_whose_wrong_case_decrypt_passes_padding() -> bytes:
+    """First 4-byte key for which the DP0201 reply of an upper-case purifier also unpads under the lower-case key."""
+    mac = MAC.replace(":", "")
+    for i in range(1 << 20):
+        rkey = i.to_bytes(4, "big")
+        enc = _aes(_skey(rkey, mac.upper().encode()), b"\x00", True)
+        try:
+            wrong = _aes(_skey(rkey, mac.lower().encode()), enc, False)
+        except ValueError:
+            continue
+        if wrong[:1] != b"\x00":
+            return rkey
+    raise AssertionError("no colliding key found")
+
+
+def test_pair_py_reads_later_replies_with_the_key_the_handshake_settled(tmp_path: Path) -> None:
+    # A wrong-case key passes PKCS7 unpadding about once in 256 replies. Once the handshake has
+    # shown which case the purifier uses, later replies must not be tried against the other one:
+    # the garbage it yields was reported as "Purifier rejected local endpoint configuration".
+    rkey = _rkey_whose_wrong_case_decrypt_passes_padding()
+    script = tmp_path / "openix_pair.py"
+    script.write_text(render_pair_script(broker_host=BROKER, auth_url=AUTH, mqtt_port=PORT), encoding="utf-8")
+    srv = FakePurifier("upper", [("Home WiFi", HOME_BSSID)])
+    argv = [str(script), "--host", "127.0.0.1", "--port", str(srv.port), *_PY_QUIET,
+            "--mac", MAC, "--ssid", "Home WiFi", "--password", "plain pass"]
+    launcher = (
+        "import os, runpy, sys\n"
+        f"os.urandom = lambda n: bytes.fromhex({rkey.hex()!r})\n"
+        f"sys.argv = {argv!r}\n"
+        "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+    )
+    try:
+        res = subprocess.run([sys.executable, "-c", launcher], capture_output=True, text=True, timeout=60,
+                             encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    finally:
+        srv.close()
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert srv.error is None
+    assert srv.received["dp0400"] == {"ssid": "Home WiFi", "password": "plain pass", "bssid": HOME_BSSID}
+
+
 def test_pair_py_interactive_pick_uses_the_chosen_network(tmp_path: Path) -> None:
     # Menu is sorted strongest first: 1) First (-40 dBm), 2) Second (-41 dBm).
     srv = FakePurifier("lower", [("First", b"\x01" * 6), ("Second", HOME_BSSID)])
