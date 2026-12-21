@@ -67,13 +67,28 @@ async def test_renamed_entity_moves_to_the_new_id_and_follows_reports_once(
     assert not complaints, complaints
 
 
+@pytest.mark.parametrize(
+    ("model", "model_only"),
+    [
+        ("C545", []),
+        ("C710_US", [("select", "display_brightness"), ("switch", "child_lock")]),
+    ],
+)
 async def test_renaming_any_entity_does_not_remove_and_re_add_it(
     hass: HomeAssistant,
     config_entry,
+    purifier,
     online,
+    entities,
     monkeypatch: pytest.MonkeyPatch,
+    model: str,
+    model_only: list[tuple[str, str]],
 ) -> None:
-    """Every entity is renamed, so a subclass that adds its own add/remove hooks is caught too."""
+    """Every entity is renamed, so a subclass that adds its own add/remove hooks is caught too.
+
+    The two models together create every entity class: some exist only on a C710.
+    """
+    purifier.model = model
     await online()
     registry = er.async_get(hass)
     old_ids = [
@@ -86,7 +101,9 @@ async def test_renaming_any_entity_does_not_remove_and_re_add_it(
         "fan",
         "sensor",
         "switch",
+        *(domain for domain, _key in model_only),
     }
+    assert {entities.id(domain, key) for domain, key in model_only} <= set(old_ids)
 
     added_again: list[str] = []
     added_to_hass = OpenixEntity.async_added_to_hass
