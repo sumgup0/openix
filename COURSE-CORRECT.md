@@ -184,6 +184,9 @@ needs); a from-scratch codec.
    change is needed. Cost: the relay gains a DNS write credential, a private address
    appears in public DNS under a random name, and routers with rebinding protection still
    need the manual step.
+4. **Minimum Home Assistant version (added 2026-12-20, see M1b).** The current floor,
+   2026.10.0, is the last release the abandoned test harness covers. Raise it to the
+   oldest release the new harness tests, or keep it and state that it is untested.
 
 **Risks**
 
@@ -234,6 +237,35 @@ experiment, with MAC and address redacted.
 
 Done when: all five have a written result. A result of "inconclusive" is a result.
 
+**M1b - Current test harness and CI (no product code).** Added 2026-12-20 after reviewing
+the owner's Fanimation integration. Independent of M1 and can run alongside it; must be
+finished before M2 code starts, so the issuance redesign is developed against a Home
+Assistant release that users actually run.
+
+- Finding that pays the rent: the `tests_ha` and mypy gates resolve
+  `pytest-homeassistant-custom-component` 0.13.375, which stops at Home Assistant
+  2026.10.4 (checked in the test container 2026-12-20). Every Home Assistant gate result
+  recorded so far is against that release. Nothing has been run on 2026.11 or 2026.12.
+- Move `tests_ha` and the mypy gate to `pytest-homeassistant==<HA version>`, pinned to one
+  stable release (needs Python 3.14.2 or newer). A test dependency change: the reason,
+  the alternative (stay frozen) and the pin are stated in the commit body.
+- Test files change only where the harness import path or fixture names force it. Each
+  such change is listed for approval by name before it is made; no assertion is weakened.
+- Failures that appear on the newer release are recorded first, then fixed one per commit.
+  A failure that needs a behaviour change stops for approval.
+- Add `.github/workflows`: hassfest and HACS validation, ruff check and format check,
+  mypy, both test suites with the 95 % coverage floor as a gate, worker tests. Every
+  workflow starts from `permissions: {}`. Add Dependabot for actions and test pins.
+- Add a ruff config matching the house style, with the bandit (`S`) rules on. Existing
+  findings are listed, not mass-fixed: formatting churn stays out of the security
+  branches. `[open: format the tree once in its own commit, or check changed files only]`
+- Update the verification commands in `AGENTS.md` and the container script to match.
+- Open decision 4: the minimum Home Assistant version in `hacs.json`. Either raise it to
+  the oldest release the new harness can test, or keep 2026.10.0 and say it is untested.
+
+Done when: both suites and mypy pass on the pinned release in the container, the
+workflows pass on a fork push, and the measured coverage figure is written down.
+
 **M2 - Issuance redesign (A-04).** Layers 1-3 always; layer 4 only if E1 passed. Pinning
 ships enabled only if E2 shows no lockout, otherwise behind a re-pair prompt. Persisted
 data gains a per-purifier certificate fingerprint with a version id; purifiers paired
@@ -257,8 +289,35 @@ relay from the published tree (archived on a branch); one source for the SoftAP 
 with shared vectors. Last, because it touches nothing a user sees and makes upstream
 diffs noisier.
 
+**M6 - Publication readiness (Marketplace).** Added 2026-12-20. "Marketplace" here is the
+store built into Home Assistant since 2026.11 (HACS folded into core), not a separate
+HACS listing. The facts below come from the owner's Fanimation repo and notes and are
+re-checked against Home Assistant documentation before any of them is acted on.
+
+- Manifest: `categories` and `connectivity` values that fit a local Wi-Fi purifier;
+  `loggers`; a decision on `quality_scale`; `documentation`, `issue_tracker` and
+  `codeowners` set for whichever repository is published (fork or upstream).
+- README: Marketplace install steps, with the HACS custom-repository and manual steps
+  inside `ha-marketplace:exclude` markers; removal instructions; restart behaviour on
+  install and upgrade stated as observed on a real instance.
+- Entities: add `async_entity_id_changed` where an entity class has its own add or remove
+  hook (`entity.py`), after confirming on 2026.11 or newer what a rename does today.
+- `quality_scale.yaml`: diff the rule list against the current upstream list by hand
+  (hassfest does not check this file for custom integrations).
+- Release titles as version-free feature lists; README acknowledgment wording
+  `[open: ask the owner once, then record it]`.
+- Items that stand alone (manifest fields, README markers, the rename hook) go on their
+  own branches so they can be offered upstream without the security work.
+
+Done when: HACS validation and hassfest pass in CI, and a clean install from the store
+flow on a real 2026.12 instance reaches a paired purifier using only the README.
+
+**Order:** M1 and M1b in parallel, then M2, M3, M4, M5, M6. M6 items that do not depend
+on M2-M5 may be pulled forward if an upstream offer is wanted sooner.
+
 **Gated on open decisions:** relay operator (decision 2) and relay-published DNS
-(decision 3). Neither is started until the owner decides.
+(decision 3). Neither is started until the owner decides. Decision 4 (minimum Home
+Assistant version) gates the end of M1b only.
 
 ### Salvage map - code and state
 
@@ -279,6 +338,7 @@ diffs noisier.
   Commits are asked for, not assumed; conventional prefixes; bodies explain why and cite
   the A-number. No attribution lines.
 - Any new check or limit names its rent payer in the commit body.
-- Gates per milestone: both test suites, mypy, worker tests, in the Linux container;
-  plus the named real-purifier check. A gate that did not run is reported as not run.
+- Gates per milestone: both test suites, mypy, worker tests, in the Linux container (from
+  M1b on, against the pinned current release, and in CI); plus the named real-purifier
+  check. A gate that did not run is reported as not run.
 - Re-run the manual-step census at the end of M2 and M4 against the friction budget.
