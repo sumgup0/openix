@@ -249,3 +249,29 @@ def test_build_a211_command() -> None:
     assert obj["values"]["deviceGroup"] == "Air01"
     assert obj["values"]["modelId"] == "C545"
     assert obj["values"]["attributes"] == {"A04": "05"}
+
+
+def test_seen_attributes_keep_only_attribute_shaped_keys_and_stay_bounded() -> None:
+    # A purifier chooses its own attribute names, and the set is saved to disk. Without a
+    # limit, 20,000 reports with a fresh name each left 20,000 entries and a 4 MB payload.
+    st = PurifierState()
+    for i in range(2000):
+        apply_winix_event(st, "A220", {f"Z{i % 1000:03d}": "1", f"junk-{i}" + "x" * 200: "1"})
+        apply_winix_event(st, "A210", {f"Y{i % 1000:03d}": "1", "": "1", "a08": "1", "A08\n": "1"})
+    assert len(st.seen_attributes) <= 64
+    assert all(len(k) <= 4 and k[0].isupper() and k[1:].isdigit() for k in st.seen_attributes)
+    assert len(json.dumps(st.to_dict())) < 4096
+
+    # A full set still records the attributes that entities are created from
+    apply_winix_event(st, "A210", {"A08": "1", "A16": "70"})
+    apply_winix_event(st, "A220", {"S04": "9", "S18": "96"})
+    assert {"A08", "A16", "S04", "S18"}.issubset(st.seen_attributes)
+
+
+def test_a_saved_state_with_an_oversized_seen_attribute_list_is_trimmed_on_restore() -> None:
+    saved = PurifierState().to_dict()
+    saved["seen_attributes"] = ["S04", *[f"X{i:03d}" for i in range(500)], "not a key", "B" * 300, "A08"]
+    restored = PurifierState.from_dict(saved)
+    assert {"S04", "A08"}.issubset(restored.seen_attributes)
+    assert len(restored.seen_attributes) <= 64 + 2
+    assert "not a key" not in restored.seen_attributes and "B" * 300 not in restored.seen_attributes
