@@ -71,7 +71,16 @@ def pair_commands(ha_base: str) -> tuple[str, str]:
     # The URL is always a single-quoted literal, so nothing in it can end the argument or expand.
     script_url = _sh_single_quoted(f"{base}{PAIR_SCRIPT_PATH}")
     ps1_url = _ps_single_quoted(f"{base}{PAIR_PS1_PATH}")
-    mac = f'f="${{TMPDIR:-/tmp}}/openix_pair.py"; curl -fsSL {script_url} -o "$f" && python3 "$f"'
+    # /tmp is shared: mktemp creates an owner-only file under a name nobody can prepare in advance
+    # (the template must end in the X's for macOS), and -I keeps python3 from importing modules
+    # that someone else left next to it. The trap removes the file, also after Ctrl-C (INT is named
+    # because not every shell runs the EXIT trap then); the subshell keeps it out of the user's
+    # shell and returns the status of the step that failed.
+    mac = (
+        '(f="$(mktemp "${TMPDIR:-/tmp}/openix_pair.XXXXXX")" && '
+        """trap 'rm -f "$f"' EXIT INT && """
+        f'curl -fsSL {script_url} -o "$f" && python3 -I "$f")'
+    )
     win = (
         f"$f=\"$env:TEMP\\openix_pair.ps1\"; irm '{ps1_url}' -OutFile $f; "
         "powershell -NoProfile -ExecutionPolicy Bypass -File $f"
@@ -138,6 +147,7 @@ import sys
 import time
 import json
 import ssl
+import unicodedata
 import urllib.request
 
 DEFAULT_BROKER_HOST = {broker_host!r}
@@ -465,6 +475,12 @@ def fetch_status(url):
         return None
 
 
+def printable(text):
+    """Escape control characters for display: whoever broadcasts nearby chooses the Wi-Fi names in the scan."""
+    unsafe = ("Cc", "Cf", "Zl", "Zp")  # control, format (bidi), line and paragraph separators
+    return "".join(repr(c)[1:-1] if unicodedata.category(c) in unsafe else c for c in text)
+
+
 def connect_softap(args):
     """Connect to the purifier's setup Wi-Fi, waiting for the user to join it unless --no-wait."""
     patient = not args.no_wait and args.wait_seconds > 0
@@ -517,7 +533,7 @@ def choose_network(args, unique, home_ssid=None):
             return chosen
         print(f"[ERROR] Wi-Fi network {{args.ssid!r}} was not found in the purifier's 2.4 GHz scan.")
         if unique:
-            print("        Networks the purifier can see:", ", ".join(a["ssid"] for a in unique[:10]))
+            print("        Networks the purifier can see:", ", ".join(printable(a["ssid"]) for a in unique[:10]))
         print("        -> The purifier only supports 2.4 GHz: make sure your router's 2.4 GHz band is on (not 5 GHz only).")
         print("        -> Hidden network? Re-run with --bssid <router MAC address> to send it anyway.")
         return None
@@ -531,11 +547,11 @@ def choose_network(args, unique, home_ssid=None):
     print("\\n      Select your home 2.4 GHz Wi-Fi network:")
     for idx, item in enumerate(shown, 1):
         mark = "   <- your current Wi-Fi" if item is default_item else ""
-        print(f"        {{idx:2d}}) {{item['ssid']}}  (ch {{item['channel']}}, {{item['rssi']}} dBm){{mark}}")
+        print(f"        {{idx:2d}}) {{printable(item['ssid'])}}  (ch {{item['channel']}}, {{item['rssi']}} dBm){{mark}}")
     print("         0) My network is not listed (hidden, or 5 GHz only)")
     prompt = f"\\n      Enter number (0-{{len(shown)}})"
     if default_item is not None:
-        prompt += f', or press Enter to use "{{default_item["ssid"]}}"'
+        prompt += f', or press Enter to use "{{printable(default_item["ssid"])}}"'
     while True:
         raw_pick = input(prompt + ": ").strip()
         if raw_pick == "" and default_item is not None:
@@ -949,6 +965,12 @@ function Get-UsableSsid([string]$name) {
     return $name
 }
 
+# Escape control, bidi and line-separator characters for display: whoever broadcasts nearby
+# chooses the Wi-Fi names in the scan. Only for text shown on screen, never for what is sent.
+function Format-Printable([string]$text) {
+    return [regex]::Replace($text, '[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]', { param($m) '\u{0:x4}' -f [int][char]$m.Value })
+}
+
 # Best-effort name of the Wi-Fi this PC is on right now. Never throws; "" if unknown.
 function Get-HomeSsid {
     try {
@@ -1064,7 +1086,7 @@ Write-Host "Local setup endpoint:         $AuthUrl`n"
 # Do this first: right now the PC is still on the home Wi-Fi.
 $homeName = ""
 if ($PSBoundParameters.ContainsKey('HomeSsid')) { $homeName = $HomeSsid } else { $homeName = Get-HomeSsid }
-if ($homeName) { Write-Host "Home Wi-Fi detected: '$homeName' (offered as the default choice below)`n" }
+if ($homeName) { Write-Host "Home Wi-Fi detected: '$(Format-Printable $homeName)' (offered as the default choice below)`n" }
 $baseline = 0
 if ($StatusUrl) {
     $first = Get-PairStatus $StatusUrl
@@ -1182,8 +1204,8 @@ try {
             $chosen = $unique | Where-Object { $_.Ssid -ceq $Ssid } | Select-Object -First 1
         }
         if (-not $chosen) {
-            $visible = (@($unique | Select-Object -First 10) | ForEach-Object { $_.Ssid }) -join ", "
-            throw ("Wi-Fi network '$Ssid' was not found in the purifier's 2.4 GHz scan. Networks the purifier can see: $visible`n" +
+            $visible = (@($unique | Select-Object -First 10) | ForEach-Object { Format-Printable $_.Ssid }) -join ", "
+            throw ("Wi-Fi network '$(Format-Printable $Ssid)' was not found in the purifier's 2.4 GHz scan. Networks the purifier can see: $visible`n" +
                 "  -> The purifier only supports 2.4 GHz: make sure your router's 2.4 GHz band is on (not 5 GHz only).`n" +
                 "  -> Hidden network? Re-run with -Bssid <router MAC address> to send it anyway.")
         }
@@ -1202,11 +1224,11 @@ try {
             for ($idx = 0; $idx -lt $shown.Count; $idx++) {
                 $it = $shown[$idx]
                 $mark = if ($defaultItem -and $it.Ssid -ceq $defaultItem.Ssid) { "   <- your current Wi-Fi" } else { "" }
-                Write-Host ("        {0,2}) {1}  (ch {2}, {3} dBm){4}" -f ($idx + 1), $it.Ssid, $it.Channel, $it.Rssi, $mark)
+                Write-Host ("        {0,2}) {1}  (ch {2}, {3} dBm){4}" -f ($idx + 1), (Format-Printable $it.Ssid), $it.Channel, $it.Rssi, $mark)
             }
             Write-Host "         0) My network is not listed (hidden, or 5 GHz only)"
             $prompt = "`n      Enter number (0-$($shown.Count))"
-            if ($defaultItem) { $prompt += ', or press Enter to use "' + $defaultItem.Ssid + '"' }
+            if ($defaultItem) { $prompt += ', or press Enter to use "' + (Format-Printable $defaultItem.Ssid) + '"' }
             while (-not $chosen) {
                 $rawPick = (Read-Host $prompt).Trim()
                 $num = 0
@@ -1227,14 +1249,14 @@ try {
     }
 
     if (-not $Password) {
-        $sec = Read-Host "      Wi-Fi password for '$($chosen.Ssid)'" -AsSecureString
+        $sec = Read-Host "      Wi-Fi password for '$(Format-Printable $chosen.Ssid)'" -AsSecureString
         $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
         try { $Password = [Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr) }
         finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
     }
 
     # DP0400 -> DP0401
-    Write-Host "[5/5] Sending Wi-Fi credentials for '$($chosen.Ssid)'..."
+    Write-Host "[5/5] Sending Wi-Fi credentials for '$(Format-Printable $chosen.Ssid)'..."
     $hdr4 = Make-Header 0 4
     $sb = [System.Text.Encoding]::UTF8.GetBytes($chosen.Ssid)
     $pb = [System.Text.Encoding]::UTF8.GetBytes($Password)

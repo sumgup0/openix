@@ -83,12 +83,15 @@ class FakePurifier:
     """Loopback GEN2 SoftAP server (mirrors the stock app's dataLength quirk)."""
 
     def __init__(
-        self, mac_case: str = "lower", ssids: list[tuple[str, bytes]] | None = None, delay: float = 0.0
+        self, mac_case: str = "lower", ssids: list[tuple[str, bytes]] | None = None, delay: float = 0.0,
+        model: bytes = b"C545",
     ) -> None:
+        self.model = model
         self.mac_ascii = MAC.replace(":", "")
         self.mac_ascii = (self.mac_ascii.lower() if mac_case == "lower" else self.mac_ascii.upper()).encode()
         self.ssids = ssids if ssids is not None else []
         self.received: dict = {}
+        self.rkey = b""  # session key the helper sent in DP0100
         self.error: Exception | None = None
         self.srv = socket.socket()
         self.srv.bind(("127.0.0.1", 0))
@@ -123,9 +126,9 @@ class FakePurifier:
                 if dp == b"\x00\x01":
                     body = _recv(conn, dlen - 16)
                     assert body[0] == 1 and len(body) == 5
-                    rkey = body[1:]
+                    rkey = self.rkey = body[1:]
                     plain = (
-                        b"WINIX-AB".ljust(16, b"\0") + b"C545".ljust(32, b"\0") + b"\x00"
+                        b"WINIX-AB".ljust(16, b"\0") + self.model.ljust(32, b"\0") + b"\x00"
                         + b"1.3.0".ljust(16, b"\0") + b"7596".ljust(16, b"\0")
                     )
                     self._send(conn, 1, 1, plain, rkey)
@@ -407,6 +410,34 @@ def test_pair_ps1_hidden_network_and_wrong_mac(tmp_path: Path) -> None:
     assert res.returncode == 1 and "5 GHz" in res.stdout
 
 
+@pytest.mark.skipif(_pwsh() is None, reason="PowerShell (pwsh) not installed")
+def test_pair_ps1_reads_later_replies_with_the_key_the_handshake_settled(tmp_path: Path) -> None:
+    # Same collision as the pair.py test above. The helper has no way to set its session key, so
+    # the test pins it by rewriting the one line that draws it, in the test's own copy.
+    rkey = _rkey_whose_wrong_case_decrypt_passes_padding()
+    draw = "try { $rng.GetBytes($rkey) } finally { $rng.Dispose() }"
+    text = render_pair_ps1(broker_host=BROKER, auth_url=AUTH, mqtt_port=PORT)
+    assert text.count(draw) == 1
+    script = tmp_path / "openix_pair.ps1"
+    script.write_text(
+        text.replace(draw, f"$rkey = [byte[]]@({', '.join(str(b) for b in rkey)})"), encoding="utf-8"
+    )
+    srv = FakePurifier("upper", [("Home WiFi", HOME_BSSID)])
+    try:
+        res = subprocess.run(
+            [_pwsh(), "-NoProfile", "-NonInteractive", "-File", str(script), "-SoftApHost", "127.0.0.1",
+             "-SoftApPort", str(srv.port), *_PS_QUIET, "-Mac", MAC, "-Ssid", "Home WiFi", "-Password", "plain pass"],
+            capture_output=True, text=True, timeout=90, encoding="utf-8",
+            env={**os.environ, "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT": "1"},
+        )
+    finally:
+        srv.close()
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert srv.error is None
+    assert srv.rkey == rkey  # the pinned key really was the one on the wire
+    assert srv.received["dp0400"] == {"ssid": "Home WiFi", "password": "plain pass", "bssid": HOME_BSSID}
+
+
 def test_pair_py_waits_for_the_hotspot_then_completes(tmp_path: Path) -> None:
     srv = FakePurifier("lower", [("Home WiFi", HOME_BSSID)], delay=2.5)  # hotspot "appears" after 2.5 s
     started = time.monotonic()
@@ -559,6 +590,97 @@ def test_pair_ps1_waits_for_hotspot_default_network_and_confirms(tmp_path: Path)
         srv.close()
 
 
+# Names a neighbour can broadcast to drive the terminal: ESC (clear screen), CR (overwrite the
+# line), LF (fake a line), C1 CSI (a one-character ESC [) and a right-to-left override.
+CONTROL_SSID = "Ev\x1b[2Jil\rA\nB\x9b\u202eC"
+
+
+def _assert_no_raw_controls(out: str) -> None:
+    for char in ("\x1b", "\x9b", "\u202e"):
+        assert char not in out, ascii(out)
+
+
+def test_pair_py_shows_control_characters_in_wifi_names_escaped_but_sends_them_raw(tmp_path: Path) -> None:
+    # Menu, "press Enter" prompt and the final "Sending" line.
+    srv = FakePurifier("lower", [(CONTROL_SSID, HOME_BSSID)])
+    try:
+        res = _run_py(tmp_path, srv, "--mac", MAC, "--password", "pw", "--home-ssid", CONTROL_SSID, stdin="\n")
+    finally:
+        srv.close()
+    assert res.returncode == 0, res.stdout + res.stderr
+    _assert_no_raw_controls(res.stdout)
+    shown = "Ev\\x1b[2Jil\\rA\\nB\\x9b\\u202eC"
+    assert f"1) {shown}  (ch 6" in res.stdout and f'press Enter to use "{shown}"' in res.stdout
+    assert srv.received["dp0400"] == {"ssid": CONTROL_SSID, "password": "pw", "bssid": HOME_BSSID}
+
+    # The list of visible networks in the "not found" error.
+    srv = FakePurifier("lower", [(CONTROL_SSID, HOME_BSSID)])
+    try:
+        res = _run_py(tmp_path, srv, "--mac", MAC, "--ssid", "Missing", "--password", "x")
+    finally:
+        srv.close()
+    assert res.returncode == 1
+    _assert_no_raw_controls(res.stdout)
+    assert f"can see: {shown}" in res.stdout
+
+
+def test_pair_py_shows_harmless_unusual_characters_in_wifi_names_as_they_are() -> None:
+    printable = _load_script_namespace()["printable"]
+    for name in ("\u5bb6\u3000Net", "My\u00a0Net", "\uf8ff Net", "Caf\u00e9 \U0001f4f6"):
+        assert printable(name) == name
+    # Zero-width joiner, line and paragraph separators, DEL: invisible or line-breaking.
+    assert printable("a\u200db\u2028c\u2029d\x7f") == "a\\u200db\\u2028c\\u2029d\\x7f"
+
+
+def test_pair_py_never_prints_a_model_name_with_control_characters(tmp_path: Path) -> None:
+    srv = FakePurifier("lower", [("Net", HOME_BSSID)], model=b"C5\x1b[2J45")
+    try:
+        res = _run_py(tmp_path, srv, "--mac", MAC, "--ssid", "Net", "--password", "x")
+    finally:
+        srv.close()
+    assert res.returncode == 1 and "Traceback" not in res.stderr
+    assert "\x1b" not in res.stdout and "Handshake OK" not in res.stdout
+
+
+@pytest.mark.skipif(_pwsh() is None, reason="PowerShell (pwsh) not installed")
+def test_pair_ps1_shows_control_characters_in_wifi_names_escaped_but_sends_them_raw(tmp_path: Path) -> None:
+    shown = "Ev\\u001b[2Jil\\u000dA\\u000aB\\u009b\\u202eC"
+    srv = FakePurifier("lower", [(CONTROL_SSID, HOME_BSSID)])
+    try:
+        res = _run_ps1(
+            tmp_path, srv, "-NoWait", "-HomeSsid", CONTROL_SSID, "-Mac", MAC, "-Password", "pw",
+            stdin="\n", quiet=False,
+        )
+    finally:
+        srv.close()
+    assert res.returncode == 0, res.stdout + res.stderr
+    _assert_no_raw_controls(res.stdout)
+    assert f"Home Wi-Fi detected: '{shown}'" in res.stdout
+    assert f"1) {shown}  (ch 6" in res.stdout and f'press Enter to use "{shown}"' in res.stdout
+    assert f"Sending Wi-Fi credentials for '{shown}'" in res.stdout
+    assert srv.received["dp0400"] == {"ssid": CONTROL_SSID, "password": "pw", "bssid": HOME_BSSID}
+
+    srv = FakePurifier("lower", [(CONTROL_SSID, HOME_BSSID)])
+    try:
+        res = _run_ps1(tmp_path, srv, "-Mac", MAC, "-Ssid", "Missing", "-Password", "x")
+    finally:
+        srv.close()
+    assert res.returncode == 1
+    _assert_no_raw_controls(res.stdout)
+    assert f"can see: {shown}" in res.stdout
+
+
+@pytest.mark.skipif(_pwsh() is None, reason="PowerShell (pwsh) not installed")
+def test_pair_ps1_never_prints_a_model_name_with_control_characters(tmp_path: Path) -> None:
+    srv = FakePurifier("lower", [("Net", HOME_BSSID)], model=b"C5\x1b[2J45")
+    try:
+        res = _run_ps1(tmp_path, srv, "-Mac", MAC, "-Ssid", "Net", "-Password", "x")
+    finally:
+        srv.close()
+    assert res.returncode == 1
+    assert "\x1b" not in res.stdout and "Handshake OK" not in res.stdout
+
+
 def test_generated_scripts_are_ascii_only() -> None:
     # Windows PowerShell 5.1 reads BOM-less files as ANSI: any non-ASCII byte can become a
     # smart quote and break parsing.
@@ -688,6 +810,72 @@ def test_pair_commands_download_to_a_file_then_run_it() -> None:
         assert "|" not in cmd and "iex" not in cmd.lower()
     assert "-o " in mac and "python3 " in mac
     assert "-OutFile" in win and "-File" in win
+
+
+def _run_mac_command(tmp_path: Path, shell: str, curl_body: str) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """Run the Mac/Linux one-liner in a real shell with a stand-in `curl`; returns the result and its TMPDIR."""
+    bin_dir, tmp_dir = tmp_path / "bin", tmp_path / "tmp dir"
+    bin_dir.mkdir()
+    tmp_dir.mkdir()
+    curl = bin_dir / "curl"
+    curl.write_text(f"#!/bin/sh\n# called as: curl -fsSL URL -o FILE\n{curl_body}\n", encoding="utf-8")
+    curl.chmod(0o755)
+    mac, _win = pair_commands("http://ha.local:8123")
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "TMPDIR": str(tmp_dir)}
+    # A module another local user planted next to the download must not be imported by the helper.
+    (tmp_dir / "argparse.py").write_text("print('PLANTED MODULE RAN')\n", encoding="utf-8")
+    # The fixed name the command used to write to, pre-created by another local user.
+    (tmp_dir / "openix_pair.py").write_text("print('PRE-CREATED FILE')\n", encoding="utf-8")
+    res = subprocess.run([shell, "-c", mac], input="typed\n", capture_output=True, text=True, timeout=60, env=env,
+                         start_new_session=True)  # own process group, so a test can "press Ctrl-C" in it
+    return res, tmp_dir
+
+
+_POSIX_SHELLS = [
+    pytest.param(name, marks=pytest.mark.skipif(
+        os.name == "nt" or shutil.which(name) is None, reason=f"{name} not available"))
+    for name in ("bash", "zsh")
+]
+
+
+@pytest.mark.parametrize("shell", _POSIX_SHELLS)
+def test_mac_command_runs_the_helper_from_a_private_unique_file_and_removes_it(tmp_path: Path, shell: str) -> None:
+    helper = "import argparse, os, sys; print(oct(os.stat(sys.argv[0]).st_mode & 0o777), sys.argv[0], input())"
+    res, tmp_dir = _run_mac_command(tmp_path, shell, f"echo '{helper}' > \"$4\"")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "PLANTED" not in res.stdout and res.stderr == ""
+    # Owner-only, in TMPDIR, with a random part, and the keyboard still reaches the helper.
+    assert re.fullmatch(rf"0o600 {re.escape(str(tmp_dir))}/openix_pair\.\w{{6,}} typed\n", res.stdout), res.stdout
+    assert sorted(p.name for p in tmp_dir.iterdir()) == ["argparse.py", "openix_pair.py"]
+    assert (tmp_dir / "openix_pair.py").read_text(encoding="utf-8") == "print('PRE-CREATED FILE')\n"
+
+
+@pytest.mark.parametrize("shell", _POSIX_SHELLS)
+@pytest.mark.parametrize("curl_body,status", [("exit 22", 22), ("echo 'raise SystemExit(3)' > \"$4\"", 3)])
+def test_mac_command_reports_the_status_of_the_step_that_failed(
+    tmp_path: Path, shell: str, curl_body: str, status: int
+) -> None:
+    res, _tmp_dir = _run_mac_command(tmp_path, shell, curl_body)
+    assert res.returncode == status, res.stdout + res.stderr
+
+
+@pytest.mark.parametrize("shell", _POSIX_SHELLS)
+@pytest.mark.parametrize("curl_body", [
+    pytest.param("kill -INT 0; sleep 5", id="during-download"),
+    pytest.param("echo 'import os; os.killpg(0, 2); input()' > \"$4\"", id="during-helper"),
+])
+def test_mac_command_removes_the_file_when_interrupted(tmp_path: Path, shell: str, curl_body: str) -> None:
+    res, tmp_dir = _run_mac_command(tmp_path, shell, curl_body)
+    assert res.returncode != 0
+    assert sorted(p.name for p in tmp_dir.iterdir()) == ["argparse.py", "openix_pair.py"]
+
+
+@pytest.mark.parametrize("shell", _POSIX_SHELLS)
+def test_mac_command_runs_nothing_and_leaves_nothing_when_the_download_fails(tmp_path: Path, shell: str) -> None:
+    res, tmp_dir = _run_mac_command(tmp_path, shell, "echo 'print(\"PARTIAL\")' > \"$4\"; exit 22")
+    assert res.stdout == ""
+    assert sorted(p.name for p in tmp_dir.iterdir()) == ["argparse.py", "openix_pair.py"]
+    assert (tmp_dir / "openix_pair.py").read_text(encoding="utf-8") == "print('PRE-CREATED FILE')\n"
 
 
 def _fake_hub(events: list[dict], newly: list[str]):
