@@ -116,7 +116,7 @@ The purifiers are exposed through Home Assistant's HomeKit Bridge as **air purif
 # Fast suite: protocol, broker, certificates, relay, pairing helpers (Home Assistant is stubbed)
 uv run --with pytest --with aiohttp --with cryptography pytest -v tests/
 # Inside a real Home Assistant test instance: entities, no-flapping, reconnect grace, restart, removal, pairing wizard
-uv run --with pytest-homeassistant-custom-component pytest -q tests_ha
+uv run --python 3.14 --with-requirements requirements_test.txt pytest -q tests_ha
 node relay/worker/test_worker.mjs
 python3 tools/softap_provision.py --self-test
 node --check custom_components/openix/www/openix-card.js
