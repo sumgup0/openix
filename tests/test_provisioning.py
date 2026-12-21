@@ -83,8 +83,10 @@ class FakePurifier:
     """Loopback GEN2 SoftAP server (mirrors the stock app's dataLength quirk)."""
 
     def __init__(
-        self, mac_case: str = "lower", ssids: list[tuple[str, bytes]] | None = None, delay: float = 0.0
+        self, mac_case: str = "lower", ssids: list[tuple[str, bytes]] | None = None, delay: float = 0.0,
+        model: bytes = b"C545",
     ) -> None:
+        self.model = model
         self.mac_ascii = MAC.replace(":", "")
         self.mac_ascii = (self.mac_ascii.lower() if mac_case == "lower" else self.mac_ascii.upper()).encode()
         self.ssids = ssids if ssids is not None else []
@@ -125,7 +127,7 @@ class FakePurifier:
                     assert body[0] == 1 and len(body) == 5
                     rkey = body[1:]
                     plain = (
-                        b"WINIX-AB".ljust(16, b"\0") + b"C545".ljust(32, b"\0") + b"\x00"
+                        b"WINIX-AB".ljust(16, b"\0") + self.model.ljust(32, b"\0") + b"\x00"
                         + b"1.3.0".ljust(16, b"\0") + b"7596".ljust(16, b"\0")
                     )
                     self._send(conn, 1, 1, plain, rkey)
@@ -557,6 +559,89 @@ def test_pair_ps1_waits_for_hotspot_default_network_and_confirms(tmp_path: Path)
         assert time.monotonic() - started < 30
     finally:
         srv.close()
+
+
+# Names a neighbour can broadcast to drive the terminal: ESC (clear screen), CR (overwrite the
+# line), LF (fake a line), C1 CSI (a one-character ESC [) and a right-to-left override.
+CONTROL_SSID = "Ev\x1b[2Jil\rA\nB\x9b\u202eC"
+
+
+def _assert_no_raw_controls(out: str) -> None:
+    for char in ("\x1b", "\x9b", "\u202e"):
+        assert char not in out, ascii(out)
+
+
+def test_pair_py_shows_control_characters_in_wifi_names_escaped_but_sends_them_raw(tmp_path: Path) -> None:
+    # Menu, "press Enter" prompt and the final "Sending" line.
+    srv = FakePurifier("lower", [(CONTROL_SSID, HOME_BSSID)])
+    try:
+        res = _run_py(tmp_path, srv, "--mac", MAC, "--password", "pw", "--home-ssid", CONTROL_SSID, stdin="\n")
+    finally:
+        srv.close()
+    assert res.returncode == 0, res.stdout + res.stderr
+    _assert_no_raw_controls(res.stdout)
+    shown = "Ev\\x1b[2Jil\\rA\\nB\\x9b\\u202eC"
+    assert f"1) {shown}  (ch 6" in res.stdout and f'press Enter to use "{shown}"' in res.stdout
+    assert srv.received["dp0400"] == {"ssid": CONTROL_SSID, "password": "pw", "bssid": HOME_BSSID}
+
+    # The list of visible networks in the "not found" error.
+    srv = FakePurifier("lower", [(CONTROL_SSID, HOME_BSSID)])
+    try:
+        res = _run_py(tmp_path, srv, "--mac", MAC, "--ssid", "Missing", "--password", "x")
+    finally:
+        srv.close()
+    assert res.returncode == 1
+    _assert_no_raw_controls(res.stdout)
+    assert f"can see: {shown}" in res.stdout
+
+
+def test_pair_py_never_prints_a_model_name_with_control_characters(tmp_path: Path) -> None:
+    srv = FakePurifier("lower", [("Net", HOME_BSSID)], model=b"C5\x1b[2J45")
+    try:
+        res = _run_py(tmp_path, srv, "--mac", MAC, "--ssid", "Net", "--password", "x")
+    finally:
+        srv.close()
+    assert res.returncode == 1 and "Traceback" not in res.stderr
+    assert "\x1b" not in res.stdout and "Handshake OK" not in res.stdout
+
+
+@pytest.mark.skipif(_pwsh() is None, reason="PowerShell (pwsh) not installed")
+def test_pair_ps1_shows_control_characters_in_wifi_names_escaped_but_sends_them_raw(tmp_path: Path) -> None:
+    shown = "Ev\\u001b[2Jil\\u000dA\\u000aB\\u009b\\u202eC"
+    srv = FakePurifier("lower", [(CONTROL_SSID, HOME_BSSID)])
+    try:
+        res = _run_ps1(
+            tmp_path, srv, "-NoWait", "-HomeSsid", CONTROL_SSID, "-Mac", MAC, "-Password", "pw",
+            stdin="\n", quiet=False,
+        )
+    finally:
+        srv.close()
+    assert res.returncode == 0, res.stdout + res.stderr
+    _assert_no_raw_controls(res.stdout)
+    assert f"Home Wi-Fi detected: '{shown}'" in res.stdout
+    assert f"1) {shown}  (ch 6" in res.stdout and f'press Enter to use "{shown}"' in res.stdout
+    assert f"Sending Wi-Fi credentials for '{shown}'" in res.stdout
+    assert srv.received["dp0400"] == {"ssid": CONTROL_SSID, "password": "pw", "bssid": HOME_BSSID}
+
+    srv = FakePurifier("lower", [(CONTROL_SSID, HOME_BSSID)])
+    try:
+        res = _run_ps1(tmp_path, srv, "-Mac", MAC, "-Ssid", "Missing", "-Password", "x")
+    finally:
+        srv.close()
+    assert res.returncode == 1
+    _assert_no_raw_controls(res.stdout)
+    assert f"can see: {shown}" in res.stdout
+
+
+@pytest.mark.skipif(_pwsh() is None, reason="PowerShell (pwsh) not installed")
+def test_pair_ps1_never_prints_a_model_name_with_control_characters(tmp_path: Path) -> None:
+    srv = FakePurifier("lower", [("Net", HOME_BSSID)], model=b"C5\x1b[2J45")
+    try:
+        res = _run_ps1(tmp_path, srv, "-Mac", MAC, "-Ssid", "Net", "-Password", "x")
+    finally:
+        srv.close()
+    assert res.returncode == 1
+    assert "\x1b" not in res.stdout and "Handshake OK" not in res.stdout
 
 
 def test_generated_scripts_are_ascii_only() -> None:
