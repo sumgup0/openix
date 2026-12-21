@@ -135,11 +135,16 @@ On-wire observations across three Winix C545 units (`wifi_ver: 5595`, `7595`, `7
 | `A04` | Airflow / Fan Speed | `"01"` = Low, `"02"` = Medium, `"03"` = High, `"05"` = Turbo, `"06"` = Sleep | R/W |
 | `A05` | Indicator (observed alongside `S07`; precise meaning unverified) | `"01"`, `"02"` observed | R |
 | `A07` | PlasmaWave | `"0"` = Off, `"1"` = On | R/W |
+| `A08` | Child Lock (C710 and supported models; verified live on `C710_US`) | `"0"` = Off, `"1"` = On | R/W |
+| `A16` | Display Brightness (C710 and supported models; verified live on `C710_US`) | `"0"` = Off, `"30"` = Low, `"70"` = Medium, `"100"` = High | R/W |
 | `A21` | Filter Operating Hours (verified read-only over `A211`: `"0"`, `"00"`, `"1"`, `"01"`, `"0000"` are ignored by MCU; physical 5 s pinhole press immediately pushes `A21="0"` in `A210`) | Integer string (hours) | R |
 | `P01` | Filter Rated Lifetime | Integer string (hours, default ~6480 h / 9 mo) | R |
-| `S07` | Air Quality Level (LED) | `"01"` = Good, `"02"` = Fair, `"03"` = Poor | R |
-| `S08` | Raw Air Quality / Gas Sensor | Integer string | R |
+| `S03` | PM2.5 Air Quality Level (LED on C710; `A220` uses float strings like `"1.0"`) | `"01"` = Good, `"02"` = Fair, `"03"` = Poor, `"04"` = Very Poor | R |
+| `S04` | Laser PM2.5 Concentration (C710) | Integer string (`µg/m³`) | R |
+| `S07` | Air Quality Level (LED on C545) | `"01"` = Good, `"02"` = Fair, `"03"` = Poor | R |
+| `S08` | Raw Air Quality / Gas Sensor (C545) | Integer string | R |
 | `S14` | Ambient Light Sensor | Integer string | R |
+| `S18` | Air Purification Index (C710) | Integer string (`%`, `0`–`100`) | R |
 
 ### Live Device-Side MQTT Topics & JSON Envelopes
 The unit subscribed at QoS 1 to `Winix/Control/{deviceGroup}/C545/{deviceId}`. It sent `A100` on `Winix/Conn/{deviceGroup}/C545/{deviceId}` and `A210`, `A220`, `A230` and `A240` on `Winix/Event/{deviceGroup}/C545/{deviceId}`. Use the actual subscription and matching fields in memory; never log identifiers or full payloads.

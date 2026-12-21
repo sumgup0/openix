@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC, DeviceInfo
@@ -12,6 +12,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import (
     DOMAIN,
+    SIGNAL_DEVICE_FEATURES,
     SIGNAL_DEVICE_NEW,
     SIGNAL_DEVICE_REMOVED,
     SIGNAL_DEVICE_UPDATE,
@@ -51,12 +52,13 @@ class OpenixEntity(Entity):
             if dev and dev.mac_hint
             else set()
         )
+        model = dev.model_id if dev and dev.model_id else "C545"
         return DeviceInfo(
             identifiers={(DOMAIN, self.device_id)},
             connections=connections,
             manufacturer="Winix",
-            model="C545",
-            name=f"Winix C545 {short}",
+            model=model,
+            name=f"Winix {model} {short}",
             sw_version=dev.sw_version if dev else None,
         )
 
@@ -78,28 +80,38 @@ def register_platform_devices(
     hass: HomeAssistant,
     entry: OpenixConfigEntry,
     async_add_entities: AddEntitiesCallback,
-    factory: Callable[[OpenixHub, str], list[Entity]],
+    factory: Callable[[OpenixHub, str], Sequence[Entity]],
 ) -> None:
-    """Register entities for existing and future connected purifiers."""
+    """Register entities for existing, future, and dynamically-discovered purifier features."""
     hub = entry.runtime_data
-    added: set[str] = set()
+    added_ids: dict[str, set[str]] = {}
 
     @callback
-    def _add_for_device(device_id: str) -> None:
-        if device_id in added:
-            return
-        added.add(device_id)
-        async_add_entities(factory(hub, device_id))
+    def _sync_device(device_id: str) -> None:
+        seen = added_ids.setdefault(device_id, set())
+        new_entities: list[Entity] = []
+        for ent in factory(hub, device_id):
+            uid = ent.unique_id or ""
+            if uid and uid in seen:
+                continue
+            if uid:
+                seen.add(uid)
+            new_entities.append(ent)
+        if new_entities:
+            async_add_entities(new_entities)
 
     for device_id in list(hub.devices):
-        _add_for_device(device_id)
+        _sync_device(device_id)
 
     @callback
     def _forget_device(device_id: str) -> None:
-        added.discard(device_id)
+        added_ids.pop(device_id, None)
 
     entry.async_on_unload(
-        async_dispatcher_connect(hass, SIGNAL_DEVICE_NEW, _add_for_device)
+        async_dispatcher_connect(hass, SIGNAL_DEVICE_NEW, _sync_device)
+    )
+    entry.async_on_unload(
+        async_dispatcher_connect(hass, SIGNAL_DEVICE_FEATURES, _sync_device)
     )
     entry.async_on_unload(
         async_dispatcher_connect(hass, SIGNAL_DEVICE_REMOVED, _forget_device)

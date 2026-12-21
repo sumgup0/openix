@@ -23,16 +23,19 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up Openix switch entities."""
-    register_platform_devices(
-        hass,
-        entry,
-        async_add_entities,
-        lambda hub, device_id: [
+
+    def _build(hub: OpenixHub, device_id: str) -> list[SwitchEntity]:
+        entities: list[SwitchEntity] = [
             OpenixPlasmaWaveSwitch(hub, device_id),
             OpenixSleepSwitch(hub, device_id),
             OpenixRestorePowerSwitch(hub, device_id),
-        ],
-    )
+        ]
+        dev = hub.devices.get(device_id)
+        if dev is not None and dev.supports_child_lock:
+            entities.append(OpenixChildLockSwitch(hub, device_id))
+        return entities
+
+    register_platform_devices(hass, entry, async_add_entities, _build)
 
 
 class OpenixPlasmaWaveSwitch(OpenixEntity, SwitchEntity):
@@ -110,3 +113,26 @@ class OpenixRestorePowerSwitch(OpenixEntity, SwitchEntity):
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         await self.hub.async_set_restore_after_power_loss(self.device_id, False)
+
+
+class OpenixChildLockSwitch(OpenixEntity, SwitchEntity):
+    """Toggle physical control-panel child lock (A08) on supported models (e.g. C710)."""
+
+    _attr_translation_key = "child_lock"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, hub: OpenixHub, device_id: str) -> None:
+        super().__init__(hub, device_id, "child_lock")
+
+    @property
+    def is_on(self) -> bool | None:
+        dev = self.hub.devices.get(self.device_id)
+        if not dev or not dev.has_status:
+            return None
+        return dev.state.child_lock
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self.hub.async_set_child_lock(self.device_id, True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self.hub.async_set_child_lock(self.device_id, False)
