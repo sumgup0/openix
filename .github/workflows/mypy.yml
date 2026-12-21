@@ -1,0 +1,33 @@
+name: Strict typing
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  mypy:
+    name: mypy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout the repository
+        uses: actions/checkout@v7
+
+      # Same interpreter as the Tests workflow, so typing is checked against the
+      # Home Assistant release the tests run on.
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      - name: Install dependencies
+        run: python3 -m pip install -r requirements_test.txt
+
+      - name: Type-check
+        run: python3 -m mypy custom_components/openix

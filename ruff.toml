@@ -1,0 +1,11 @@
+# Lint only. The tree has not been reformatted, so `ruff format` is not a gate yet
+# (COURSE-CORRECT.md, M1b).
+target-version = "py314"
+line-length = 120
+
+[lint]
+select = ["B", "C4", "E", "F", "I", "RUF", "S", "SIM", "UP"]
+
+[lint.per-file-ignores]
+"tests/**" = ["S101", "E402"]
+"tests_ha/**" = ["S101", "E402"]

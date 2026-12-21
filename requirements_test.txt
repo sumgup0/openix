@@ -1,0 +1,15 @@
+# Test and type-check dependencies for tests_ha/ and mypy. The fast suite in tests/
+# must run WITHOUT these (it stubs Home Assistant): see AGENTS.md.
+#
+# pytest-homeassistant is Home Assistant's own test harness. It replaced
+# pytest-homeassistant-custom-component, which stopped at Home Assistant 2026.10.4.
+# Its version equals the Home Assistant version it installs, and it publishes betas,
+# so keep it pinned to a stable release and bump it when a new stable ships.
+# Requires Python >= 3.14.2: an older interpreter resolves to a 0.1.x placeholder.
+#
+# The bluetooth extra is needed although Openix does not use Bluetooth: the harness
+# fixtures patch habluetooth, and only the extra pins a matching version (measured
+# 2026-12-21 on 2026.12.2: all 126 tests error at setup without it).
+pytest-homeassistant[bluetooth]==2026.12.3
+pytest-cov
+mypy

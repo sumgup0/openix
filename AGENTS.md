@@ -8,11 +8,11 @@
 
 | Path | Contents |
 | :--- | :--- |
-| `hacs.json` | HACS integration manifest (`homeassistant >= 2026.10.0`, the oldest release the test suite runs against) |
+| `hacs.json` | HACS integration manifest (`homeassistant >= 2026.11.0`, the oldest release the test harness can install) |
 | `custom_components/openix/` | Self-contained HA integration (`requirements: []`): hub, state persistence, reconnect grace & pairing window (`hub.py`), typed access to the loaded hub (`runtime.py`), MQTT 3.1.1 & C545 codec (`protocol.py`), in-process TLS 1.2 mTLS MQTT broker with per-purifier operations, OS TCP keepalive & power-outage cold-boot detection (`mqtt_server.py`), on-demand local HTTPS `/auth` (`auth_server.py`), certificate & Local Device CA manager (`certs.py`, `acme.py`), guided `/openix/pair`, `/openix/pair.py` & `/openix/pair.ps1` helpers (`provisioning.py`), setup, reconfigure and options flows incl. the self-advancing pairing wizard (`config_flow.py`), entities (`fan.py`, `switch.py`, `sensor.py`, `binary_sensor.py`), actions registered in `async_setup` (`__init__.py`, `services.yaml`), redacted diagnostics (`diagnostics.py`), repair issues (`issues.py`), all user-facing texts (`strings.json`, mirrored in `translations/en.json`), icons (`icons.json`), the quality-scale reference checklist (`quality_scale.yaml`), brand assets (`brand/`), and the Lovelace card (`www/openix-card.js`) |
 | `relay/` | Stateless certificate relay for zero-AWS onboarding (`u-<sha256(pubkey)[:n]>.<base_domain>`, `n` = `OPENIX_INSTALL_ID_HEX_LEN`, 12 by default for compatibility, 32 opt-in for new deployments only; private keys never leave HA): zero-dependency Cloudflare Worker (`relay/worker/`) and Docker option (`relay/server.py`) |
 | `tests/` | Fast suite with Home Assistant stubbed: codec, loopback TLS 1.2 + mTLS broker, per-purifier operations, certificates, relay, pairing helpers (`pytest`) |
-| `tests_ha/` | Suite that runs the integration inside a real Home Assistant test instance (`pytest-homeassistant-custom-component`): entities, single-update operations, reconnect grace, restart, device removal, pairing wizard |
+| `tests_ha/` | Suite that runs the integration inside a real Home Assistant test instance (`pytest-homeassistant`, pinned in `requirements_test.txt`): entities, single-update operations, reconnect grace, restart, device removal, pairing wizard |
 | `README.md` | Public overview, HACS install, 3 cert modes, pairing guide, and card docs |
 | `docs/protocol.md` | Verified GEN2 SoftAP (`DP0100`–`DP0400`), local `/auth`, TLS 1.2, and MQTT (`A100`–`A240`/`A211`) wire reference |
 | `docs/public-integration-and-firmware.md` | Public onboarding architecture, AWS ACM Public ACME notes, and custom firmware feasibility |
@@ -24,8 +24,8 @@
 
 ```bash
 uv run --with pytest --with aiohttp --with cryptography pytest -v tests/
-uv run --with pytest-homeassistant-custom-component pytest -q tests_ha
-uv run --with pytest-homeassistant-custom-component --with mypy mypy custom_components/openix
+uv run --python 3.14 --with-requirements requirements_test.txt pytest -q tests_ha
+uv run --python 3.14 --with-requirements requirements_test.txt mypy custom_components/openix
 node relay/worker/test_worker.mjs
 python3 tools/softap_provision.py --self-test
 node --check custom_components/openix/www/openix-card.js
