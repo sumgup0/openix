@@ -94,7 +94,7 @@ class OpenixPurifierFan(OpenixEntity, FanEntity):
         dev = self.hub.devices.get(self.device_id)
         if not dev or not dev.has_status:
             return {}
-        return {
+        attrs: dict[str, Any] = {
             "fan_speed": dev.state.fan_speed,
             "operating_mode": dev.state.mode,
             "air_quality": dev.state.air_quality,
@@ -102,6 +102,15 @@ class OpenixPurifierFan(OpenixEntity, FanEntity):
             "filter_life_percent": dev.state.filter_life_percent,
             "last_command_latency_ms": dev.state.last_command_latency_ms,
         }
+        if dev.state.pm25 is not None:
+            attrs["pm25"] = dev.state.pm25
+        if dev.state.air_purification_index is not None:
+            attrs["air_purification_index"] = dev.state.air_purification_index
+        if dev.state.child_lock is not None:
+            attrs["child_lock"] = dev.state.child_lock
+        if dev.state.display_brightness is not None:
+            attrs["display_brightness"] = dev.state.display_brightness
+        return attrs
 
     async def async_turn_on(
         self,

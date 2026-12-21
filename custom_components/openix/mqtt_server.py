@@ -25,10 +25,13 @@ from typing import Any, NoReturn
 
 from .certs import OpenixCertStore
 from .const import (
+    ATTR_CHILD_LOCK,
+    ATTR_DISPLAY_BRIGHTNESS,
     ATTR_FAN,
     ATTR_MODE,
     ATTR_PLASMA,
     ATTR_POWER,
+    BRIGHTNESS_TO_CODE,
     DEFAULT_CLIENT_IDLE_TIMEOUT_S,
     DEFAULT_COMMAND_TIMEOUT_S,
     DEFAULT_HANDSHAKE_TIMEOUT_S,
@@ -170,6 +173,62 @@ class OpenixDevice:
         clean = "".join(ch for ch in raw if ch.isalnum())
         return clean[-4:].upper() if len(clean) >= 4 else raw.upper()
 
+    @property
+    def supports_child_lock(self) -> bool:
+        return (
+            self.state.child_lock is not None
+            or "A08" in self.state.seen_attributes
+            or self.model_id.upper().startswith("C710")
+        )
+
+    @property
+    def supports_display_brightness(self) -> bool:
+        return (
+            self.state.display_brightness is not None
+            or "A16" in self.state.seen_attributes
+            or self.model_id.upper().startswith("C710")
+        )
+
+    @property
+    def supports_pm1(self) -> bool:
+        return self.state.pm1 is not None or "S02" in self.state.seen_attributes
+
+    @property
+    def supports_pm25(self) -> bool:
+        return (
+            self.state.pm25 is not None
+            or "S04" in self.state.seen_attributes
+            or self.model_id.upper().startswith("C710")
+        )
+
+    @property
+    def supports_pm10(self) -> bool:
+        return self.state.pm10 is not None or "S06" in self.state.seen_attributes
+
+    @property
+    def supports_co2(self) -> bool:
+        return self.state.co2 is not None or "S17" in self.state.seen_attributes
+
+    @property
+    def supports_fan_rpm(self) -> bool:
+        return self.state.fan_rpm is not None or "S15" in self.state.seen_attributes
+
+    @property
+    def supports_air_purification_index(self) -> bool:
+        return (
+            self.state.air_purification_index is not None
+            or "S18" in self.state.seen_attributes
+            or self.model_id.upper().startswith("C710")
+        )
+
+    @property
+    def supports_gas_sensor(self) -> bool:
+        return (
+            self.state.air_quality_raw is not None
+            or "S08" in self.state.seen_attributes
+            or self.model_id.upper().startswith("C545")
+        )
+
     def alloc_packet_id(self) -> int:
         pid = self.next_packet_id
         self.next_packet_id = (pid % 65535) + 1
@@ -236,6 +295,7 @@ class OpenixMqttServer:
         bind_host: str = "0.0.0.0",
         port: int = 8884,
         on_device_new: Callable[[OpenixDevice], None] | None = None,
+        on_device_features: Callable[[OpenixDevice], None] | None = None,
         on_device_update: Callable[[OpenixDevice], None] | None = None,
         on_pairing_device_connected: Callable[[OpenixDevice], None] | None = None,
         on_power_outage_boot: Callable[[OpenixDevice, PowerOutageSnapshot], None] | None = None,
@@ -245,6 +305,7 @@ class OpenixMqttServer:
         self.bind_host = bind_host
         self.port = port
         self._on_device_new = on_device_new
+        self._on_device_features = on_device_features
         self._on_device_update = on_device_update
         self._on_pairing_device_connected = on_pairing_device_connected
         self._on_power_outage_boot = on_power_outage_boot
@@ -266,6 +327,7 @@ class OpenixMqttServer:
         device_id: str,
         *,
         mac_hint: str = "",
+        model_id: str | None = None,
         wifi_version: str | None = None,
         mcu_version: str | None = None,
         restored_state: PurifierState | None = None,
@@ -274,10 +336,17 @@ class OpenixMqttServer:
         """Pre-register a known purifier from storage / HA device registry on startup."""
         dev = self.devices.get(device_id)
         if dev is None:
-            dev = OpenixDevice(device_id=device_id, mac_hint=mac_hint)
+            dev = OpenixDevice(
+                device_id=device_id,
+                mac_hint=mac_hint,
+                model_id=model_id or "C545",
+            )
             self.devices[device_id] = dev
-        elif mac_hint and not dev.mac_hint:
-            dev.mac_hint = mac_hint
+        else:
+            if mac_hint and not dev.mac_hint:
+                dev.mac_hint = mac_hint
+            if model_id and dev.model_id == "C545":
+                dev.model_id = model_id
 
         if restored_state is not None and not dev.state.has_status:
             dev.state = restored_state
@@ -446,11 +515,12 @@ class OpenixMqttServer:
                             # After a refusal nothing else in this packet may bind
                             return_codes.append(0x80)
                         elif m:
-                            group_id, dev_id = m.group(1), m.group(2)
+                            group_id, model_id, dev_id = m.group(1), m.group(2), m.group(3)
                             try:
                                 bound_device = self._bind_device(
                                     device_id=dev_id,
                                     device_group=group_id,
+                                    model_id=model_id,
                                     control_topic=topic,
                                     writer=writer,
                                     peer_ip=peer_ip,
@@ -593,6 +663,7 @@ class OpenixMqttServer:
         *,
         device_id: object,
         device_group: str,
+        model_id: str = "C545",
         control_topic: str,
         writer: asyncio.StreamWriter,
         peer_ip: str,
@@ -614,7 +685,7 @@ class OpenixMqttServer:
         is_new = device_id not in self.devices
         dev = self.devices.get(device_id)
         if dev is None:
-            dev = OpenixDevice(device_id=device_id)
+            dev = OpenixDevice(device_id=device_id, model_id=model_id)
             self.devices[device_id] = dev
 
         # Close any superseded socket cleanly
@@ -625,6 +696,8 @@ class OpenixMqttServer:
             self._fail_pending(dev)
 
         dev.device_group = device_group
+        if model_id:
+            dev.model_id = model_id
         dev.control_topic = control_topic
         dev.writer = writer
         dev.peer_ip = peer_ip
@@ -649,7 +722,8 @@ class OpenixMqttServer:
             dev.resume_candidate = None
 
         _LOGGER.info(
-            "Winix C545 %s subscribed from %s (cn=%s)",
+            "Winix %s %s subscribed from %s (cn=%s)",
+            dev.model_id,
             device_id,
             peer_ip,
             client_cn or "<none>",
@@ -689,13 +763,13 @@ class OpenixMqttServer:
         dev_group = values.get("deviceGroup")
         model_id = values.get("modelId")
         api_no = str(values.get("apiNo", ""))
-        if not dev_id or not dev_group or model_id != "C545":
+        if not dev_id or not dev_group or not isinstance(model_id, str) or not model_id:
             return bound_device
         if bound_device is not None and dev_id != bound_device.device_id:
             # One connection speaks for one purifier; a report for another id is ignored
             return bound_device
 
-        suffix = f"{dev_group}/C545/{dev_id}"
+        suffix = f"{dev_group}/{model_id}/{dev_id}"
         expected_control = f"Winix/Control/{suffix}"
         if control_topic and control_topic != expected_control:
             return bound_device
@@ -705,6 +779,7 @@ class OpenixMqttServer:
             bound_device = self._bind_device(
                 device_id=dev_id,
                 device_group=str(dev_group),
+                model_id=model_id,
                 control_topic=expected_control,
                 writer=writer,
                 peer_ip=peer_ip,
@@ -715,7 +790,7 @@ class OpenixMqttServer:
         bound_device.last_seen = time.time()
 
         if topic == f"Winix/Conn/{suffix}" and api_no == "A100":
-            _LOGGER.debug("Winix C545 %s ready (A100)", bound_device.device_id)
+            _LOGGER.debug("Winix %s %s ready (A100)", bound_device.model_id, bound_device.device_id)
             self._notify(bound_device)
             return bound_device
 
@@ -726,7 +801,18 @@ class OpenixMqttServer:
         if not isinstance(attrs, dict):
             return bound_device
 
+        _LOGGER.debug(
+            "Winix %s %s event %s attrs=%s",
+            bound_device.model_id,
+            bound_device.device_id,
+            api_no,
+            attrs,
+        )
+
+        seen_before = len(bound_device.state.seen_attributes)
         matched = apply_winix_event(bound_device.state, api_no, attrs)
+        if len(bound_device.state.seen_attributes) > seen_before and self._on_device_features:
+            self._on_device_features(bound_device)
 
         # Detect cold boot after a power outage: Winix C545 emits A240 (version/lifetime,
         # sent only on boot) AND an initial A210 with A02="0" (hardware defaults to OFF).
@@ -893,6 +979,17 @@ class OpenixMqttServer:
     async def async_set_plasmawave(self, device_id: str, on: bool) -> None:
         async with self._operation(device_id) as dev:
             await self._step(dev, ATTR_PLASMA, "1" if on else "0")
+
+    async def async_set_child_lock(self, device_id: str, locked: bool) -> None:
+        async with self._operation(device_id) as dev:
+            await self._step(dev, ATTR_CHILD_LOCK, "1" if locked else "0")
+
+    async def async_set_display_brightness(self, device_id: str, level: str) -> None:
+        code = BRIGHTNESS_TO_CODE.get(level)
+        if code is None:
+            raise ValueError(f"Unsupported display brightness: {level!r}")
+        async with self._operation(device_id) as dev:
+            await self._step(dev, ATTR_DISPLAY_BRIGHTNESS, code)
 
     async def async_set_auto(self, device_id: str) -> None:
         """Switch to Auto mode, powering on first if needed."""

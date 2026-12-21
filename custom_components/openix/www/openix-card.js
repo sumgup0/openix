@@ -9,9 +9,15 @@
  * - Follows the active Home Assistant theme (dark, light, flat or glass).
  */
 
-const CARD_VERSION = "0.3.0";
+const CARD_VERSION = "0.5.0";
 
-const AQI_LABEL = { good: "Good", fair: "Fair", poor: "Poor" };
+const AQI_LABEL = { good: "Good", fair: "Fair", poor: "Poor", very_poor: "Very poor" };
+const BRIGHTNESS_LEVELS = [
+  { id: "off", label: "Off" },
+  { id: "low", label: "Low" },
+  { id: "medium", label: "Med" },
+  { id: "high", label: "High" },
+];
 
 // flow: seconds per airflow cycle (0 = no flow), strength: stream opacity
 const SPEEDS = {
@@ -74,7 +80,98 @@ function buildHalftoneDots() {
 
 const HALFTONE_DOTS = buildHalftoneDots();
 
-function purifierSvg(uid, charcoal) {
+function buildC710Slats() {
+  // C710/C610 360-degree cylindrical lower intake: 25 vertical slats with cosine foreshortening
+  const count = 25;
+  const cx = 110;
+  const rxTop = 58.2;
+  const rxBot = 60.2;
+  const parts = [];
+  for (let i = 0; i < count; i++) {
+    const t = -1 + (2 * i) / (count - 1); // -1 .. +1
+    const angle = t * (Math.PI * 0.44); // -79 deg .. +79 deg
+    const s = Math.sin(angle);
+    const c = Math.cos(angle);
+    const x1 = cx + rxTop * s;
+    const x2 = cx + rxBot * s;
+    const y1 = 136 + 7.5 * c;
+    const y2 = 231 + 10.5 * c;
+    const width = Math.max(0.95, 2.35 * c);
+    const opacity = 0.55 + 0.35 * c;
+    parts.push(
+      `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke-width="${width.toFixed(2)}" opacity="${opacity.toFixed(2)}"/>`
+    );
+  }
+  return parts.join("");
+}
+
+const C710_SLATS = buildC710Slats();
+
+function c710Svg(uid, charcoal) {
+  const body = charcoal
+    ? ["#222933", "#39424f", "#2c3440", "#1b2129"]
+    : ["#dfe4ec", "#ffffff", "#eff2f7", "#cfd6e0"];
+  const rim = charcoal ? "rgba(255,255,255,0.12)" : "rgba(15,23,42,0.16)";
+  const slatStroke = charcoal ? "#0d1117" : "#1c2430";
+  const ventBg = charcoal ? "#11161d" : "#1b222c";
+  const louver = charcoal ? "rgba(255,255,255,0.12)" : "rgba(255,255,255,0.16)";
+  return `
+    <svg class="ox-svg" viewBox="30 12 160 242" aria-hidden="true">
+      <defs>
+        <linearGradient id="${uid}-c710-body" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stop-color="${body[0]}"/>
+          <stop offset="30%" stop-color="${body[1]}"/>
+          <stop offset="72%" stop-color="${body[2]}"/>
+          <stop offset="100%" stop-color="${body[3]}"/>
+        </linearGradient>
+      </defs>
+      <ellipse class="ox-aura" cx="110" cy="58" rx="68" ry="28"/>
+      <g class="ox-streams" fill="none" stroke-linecap="round">
+        <path class="ox-stream" d="M88 48 C82 38 94 30 88 18" stroke-width="2.6"/>
+        <path class="ox-stream s2" d="M110 46 C116 36 104 26 110 13" stroke-width="3"/>
+        <path class="ox-stream s3" d="M132 48 C138 38 126 30 132 18" stroke-width="2.6"/>
+      </g>
+      <g class="ox-ions">
+        <circle class="ox-ion" cx="98" cy="40" r="1.9"/>
+        <circle class="ox-ion i2" cx="122" cy="38" r="2.2"/>
+        <circle class="ox-ion i3" cx="110" cy="30" r="1.7"/>
+      </g>
+      <!-- Floor contact shadow -->
+      <ellipse cx="110" cy="245" rx="62" ry="7.5" fill="rgba(0,0,0,0.16)"/>
+      <!-- Cylindrical body (slight upward taper, rounded bottom curve) -->
+      <path d="M52 58 L49 233 A61 11.5 0 0 0 171 233 L168 58 Z"
+            fill="url(#${uid}-c710-body)" stroke="${rim}" stroke-width="1.2"/>
+      <!-- 360-degree vertical slatted lower intake grille -->
+      <g stroke="${slatStroke}" stroke-linecap="round">${C710_SLATS}</g>
+      <!-- Subtle curved seam between solid upper cylinder & slatted lower intake -->
+      <path d="M50.3 136 A59.7 8 0 0 0 169.7 136" fill="none" stroke="${rim}" stroke-width="0.9"/>
+      <!-- Top recessed circular exhaust deck -->
+      <ellipse cx="110" cy="58" rx="58" ry="10.5" fill="${charcoal ? "#2b333e" : "#eef2f6"}" stroke="${rim}" stroke-width="1.2"/>
+      <ellipse cx="110" cy="58" rx="49" ry="7.8" fill="${ventBg}"/>
+      <ellipse cx="110" cy="58" rx="33" ry="5.0" fill="none" stroke="${louver}" stroke-width="1"/>
+      <ellipse cx="110" cy="58" rx="18" ry="2.7" fill="none" stroke="${louver}" stroke-width="1"/>
+      <!-- Glowing circular top AQI LED ring -->
+      <ellipse class="ox-led-ring" cx="110" cy="58" rx="52.5" ry="8.7" fill="none" stroke-width="2.4"/>
+      <!-- Minimalist centered wordmark -->
+      <text x="110" y="99" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif"
+            font-size="8.4" font-weight="700" letter-spacing="1.9"
+            fill="${charcoal ? "rgba(226,232,240,0.44)" : "rgba(30,41,59,0.54)"}">WINIX</text>
+      <text x="110" y="108" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif"
+            font-size="4.3" font-weight="600" letter-spacing="0.8"
+            fill="${charcoal ? "rgba(226,232,240,0.28)" : "rgba(30,41,59,0.34)"}">PLASMAWAVE</text>
+    </svg>`;
+}
+
+function isCylinderModel(model, styleOverride) {
+  if (styleOverride === "cylinder") return true;
+  if (styleOverride === "flat") return false;
+  return typeof model === "string" && /^(c[67]10|t500|t800|t810|t1000|tower|zero_?compact)/i.test(model);
+}
+
+function purifierSvg(uid, charcoal, model, styleOverride) {
+  if (isCylinderModel(model, styleOverride)) {
+    return c710Svg(uid, charcoal);
+  }
   const body = charcoal ? ["#38414e", "#2b333e", "#1e242d"] : ["#f7f8fa", "#eceff4", "#dfe4ec"];
   const hood = charcoal ? ["#465161", "#333c48"] : ["#ffffff", "#f1f4f8"];
   const rim = charcoal ? "rgba(255,255,255,0.10)" : "rgba(15,23,42,0.16)";
@@ -157,6 +254,11 @@ const STYLES = `
 :host([data-aqi="good"]) { --ox-aqi: var(--ox-good); }
 :host([data-aqi="fair"]) { --ox-aqi: var(--ox-fair); }
 :host([data-aqi="poor"]) { --ox-aqi: var(--ox-poor); }
+:host([data-aqi="very_poor"]) { --ox-aqi: var(--ox-poor); }
+.ox-bright-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-top: 8px; }
+.ox-bright-btn { appearance: none; border: 1px solid var(--ox-border); background: var(--ox-surface); color: var(--primary-text-color); border-radius: 10px; padding: 7px 6px; font: inherit; font-size: 0.82rem; font-weight: 500; cursor: pointer; }
+.ox-bright-btn[aria-checked="true"] { background: var(--ox-accent); color: var(--ox-accent-ink); border-color: transparent; font-weight: 600; }
+.ox-bright-btn:disabled { opacity: 0.45; cursor: default; }
 
 *, *::before, *::after { box-sizing: border-box; }
 
@@ -270,6 +372,13 @@ ha-card {
 .ox-led { fill: var(--ox-idle); transition: fill 300ms ease, opacity 300ms ease; }
 :host([data-power="on"]) .ox-led { fill: var(--ox-aqi); filter: drop-shadow(0 0 3px var(--ox-aqi)); }
 :host([data-mode="sleep"]) .ox-led { opacity: 0.5; filter: none; }
+
+.ox-led-ring { stroke: var(--ox-idle); opacity: 0.4; transition: stroke 300ms ease, opacity 300ms ease; }
+:host([data-power="on"]) .ox-led-ring { stroke: var(--ox-aqi); opacity: 0.95; filter: drop-shadow(0 0 3px var(--ox-aqi)); }
+:host([data-power="on"][data-brightness="medium"]) .ox-led-ring { opacity: 0.72; }
+:host([data-power="on"][data-brightness="low"]) .ox-led-ring { opacity: 0.45; filter: none; }
+:host([data-power="on"][data-brightness="off"]) .ox-led-ring,
+:host([data-mode="sleep"]) .ox-led-ring { opacity: 0.12; filter: none; }
 
 .ox-pip { fill: color-mix(in srgb, #94a3b8 34%, transparent); transition: fill 240ms ease; }
 :host([data-power="on"]) .ox-pip-power { fill: #94a3b8; }
@@ -599,6 +708,8 @@ class OpenixCard extends HTMLElement {
       const sensorKeys = {
         air_quality: "airQuality",
         air_quality_raw: "airRaw",
+        pm25: "pm25",
+        air_purification_index: "api",
         ambient_light: "ambientLight",
         filter_life: "filterLife",
         filter_hours: "filterHours",
@@ -610,6 +721,9 @@ class OpenixCard extends HTMLElement {
           if (key === "plasmawave") out.plasmawave = eid;
           else if (key === "restore_after_power_loss") out.restore = eid;
           else if (key === "sleep_mode") out.sleep = eid;
+          else if (key === "child_lock") out.childLock = eid;
+        } else if (eid.startsWith("select.") && key === "display_brightness") {
+          out.brightness = eid;
         } else if (eid.startsWith("sensor.") && sensorKeys[key]) {
           out[sensorKeys[key]] = eid;
         } else if (eid.startsWith("binary_sensor.")) {
@@ -653,6 +767,8 @@ class OpenixCard extends HTMLElement {
     let auto = on && (attrs.preset_mode === "auto" || attrs.operating_mode === "auto");
     let plasma = sib.plasmawave ? states[sib.plasmawave]?.state === "on" : Boolean(attrs.plasmawave);
     let restore = sib.restore ? states[sib.restore]?.state === "on" : null;
+    let childLock = sib.childLock ? states[sib.childLock]?.state === "on" : null;
+    let brightness = sib.brightness ? raw(sib.brightness) : attrs.display_brightness ?? null;
 
     // Optimistic state: a tap shows its result at once, the purifier confirms ~100 ms later
     const p = this._pending;
@@ -671,6 +787,10 @@ class OpenixCard extends HTMLElement {
         plasma = p.value;
       } else if (p.kind === "restore") {
         restore = p.value;
+      } else if (p.kind === "childLock") {
+        childLock = p.value;
+      } else if (p.kind === "brightness") {
+        brightness = p.value;
       }
     }
 
@@ -690,14 +810,19 @@ class OpenixCard extends HTMLElement {
       modeId: !on ? null : auto ? "auto" : speed === "sleep" ? "sleep" : speed,
       plasma,
       restore,
+      childLock,
+      brightness,
       aqi: AQI_LABEL[aqiState] ? aqiState : null,
       airRaw: num(sib.airRaw),
+      pm25: num(sib.pm25) ?? (typeof attrs.pm25 === "number" ? attrs.pm25 : null),
+      api: num(sib.api) ?? (typeof attrs.air_purification_index === "number" ? attrs.air_purification_index : null),
       ambientLight: num(sib.ambientLight),
       filterLife: filterLife === null ? null : Math.max(0, Math.min(100, Math.round(filterLife))),
       filterHours: num(sib.filterHours),
       filterAlert,
       latencyMs: typeof attrs.last_command_latency_ms === "number" ? attrs.last_command_latency_ms : null,
       firmware: device?.sw_version || null,
+      model: this._config.model || device?.model || "C545",
       sib,
     };
   }
@@ -757,6 +882,10 @@ class OpenixCard extends HTMLElement {
       matched = (states[sib.plasmawave]?.state === "on") === p.value;
     } else if (p.kind === "restore") {
       matched = (states[sib.restore]?.state === "on") === p.value;
+    } else if (p.kind === "childLock") {
+      matched = (states[sib.childLock]?.state === "on") === p.value;
+    } else if (p.kind === "brightness") {
+      matched = states[sib.brightness]?.state === p.value;
     }
     if (matched) this._clearPending();
   }
@@ -796,17 +925,34 @@ class OpenixCard extends HTMLElement {
 
   _toggleSwitch(kind) {
     const m = this._model();
-    const entityId = kind === "plasma" ? m.sib.plasmawave : m.sib.restore;
+    const entityId =
+      kind === "plasma" ? m.sib.plasmawave : kind === "childLock" ? m.sib.childLock : m.sib.restore;
     if (!entityId) return;
     if (kind === "plasma" && (m.link !== "ok" || !m.on)) return;
-    const target = !(kind === "plasma" ? m.plasma : m.restore);
+    if (kind === "childLock" && m.link !== "ok") return;
+    const current = kind === "plasma" ? m.plasma : kind === "childLock" ? m.childLock : m.restore;
+    const target = !current;
     this._call("switch", target ? "turn_on" : "turn_off", { entity_id: entityId }, { kind, value: target });
+  }
+
+  _selectBrightness(level) {
+    const m = this._model();
+    if (!m.sib.brightness || m.link !== "ok") return;
+    this._call(
+      "select",
+      "select_option",
+      { entity_id: m.sib.brightness, option: level },
+      { kind: "brightness", value: level }
+    );
   }
 
   // ---------------------------------------------------------------- DOM
 
   _build() {
     const root = this.shadowRoot;
+    const initialModel = this._model().model || "C545";
+    const style = this._config.style || "auto";
+    this._svgKey = `${initialModel}:${style}`;
     root.innerHTML = `
       <style>${STYLES}</style>
       <ha-card>
@@ -820,7 +966,7 @@ class OpenixCard extends HTMLElement {
           </div>
           <div class="ox-body">
             <button class="ox-stage" type="button" aria-label="Purifier details">
-              ${purifierSvg(this._uid, this._config.finish === "charcoal")}
+              ${purifierSvg(this._uid, this._config.finish === "charcoal", initialModel, style)}
             </button>
             <div class="ox-facts">
               <div class="ox-fact">
@@ -868,6 +1014,22 @@ class OpenixCard extends HTMLElement {
               )
               .join("")}
           </div>
+          <div class="ox-facts ox-brightness-box" hidden>
+            <div class="ox-fact" style="display:block">
+              <span class="ox-fact-label">Display brightness</span>
+              <div class="ox-bright-row" role="radiogroup" aria-label="Display brightness">
+                ${BRIGHTNESS_LEVELS.map(
+                  (lvl) => `<button class="ox-bright-btn" type="button" role="radio" data-brightness="${lvl.id}">${lvl.label}</button>`
+                ).join("")}
+              </div>
+            </div>
+          </div>
+          <div class="ox-facts ox-childlock-box" hidden>
+            <div class="ox-fact">
+              <span class="ox-fact-label">Child lock</span>
+              <button class="ox-switch ox-childlock" type="button" role="switch" aria-label="Child lock"></button>
+            </div>
+          </div>
           <div class="ox-facts ox-restore-box">
             <div class="ox-fact">
               <span class="ox-fact-label">Turn back on after a power cut</span>
@@ -896,6 +1058,10 @@ class OpenixCard extends HTMLElement {
       details: Object.fromEntries(
         [...root.querySelectorAll("[data-detail]")].map((node) => [node.dataset.detail, node])
       ),
+      brightnessBox: $(".ox-brightness-box"),
+      brightnessBtns: [...root.querySelectorAll("[data-brightness]")],
+      childLockBox: $(".ox-childlock-box"),
+      childLock: $(".ox-childlock"),
       restoreBox: $(".ox-restore-box"),
       restore: $(".ox-restore"),
     };
@@ -903,7 +1069,11 @@ class OpenixCard extends HTMLElement {
 
     el.power.addEventListener("click", () => this._togglePower());
     el.plasma.addEventListener("click", () => this._toggleSwitch("plasma"));
+    el.childLock.addEventListener("click", () => this._toggleSwitch("childLock"));
     el.restore.addEventListener("click", () => this._toggleSwitch("restore"));
+    for (const button of el.brightnessBtns) {
+      button.addEventListener("click", () => this._selectBrightness(button.dataset.brightness));
+    }
     for (const button of el.modes) {
       const mode = MODES.find((item) => item.id === button.dataset.mode);
       button.addEventListener("click", () => this._selectMode(mode));
@@ -929,12 +1099,24 @@ class OpenixCard extends HTMLElement {
     const speedMeta = SPEEDS[m.speed] || SPEEDS.off;
     const pending = this._pending;
 
+    const svgKey = `${m.model || "C545"}:${this._config.style || "auto"}`;
+    if (svgKey !== this._svgKey) {
+      this._svgKey = svgKey;
+      el.stage.innerHTML = purifierSvg(
+        this._uid,
+        this._config.finish === "charcoal",
+        m.model,
+        this._config.style || "auto"
+      );
+    }
+
     this.dataset.theme = this._dark === false ? "light" : "dark";
     this.dataset.link = m.link;
     this.dataset.power = m.on && m.link !== "offline" && m.link !== "missing" ? "on" : "off";
     this.dataset.mode = m.modeId || "";
     this.dataset.plasma = m.plasma ? "on" : "off";
     this.dataset.aqi = m.aqi || "";
+    this.dataset.brightness = m.brightness || "";
     this.style.setProperty("--ox-flow", `${speedMeta.flow || 3}s`);
     this.style.setProperty("--ox-flow-strength", String(speedMeta.strength));
 
@@ -947,7 +1129,11 @@ class OpenixCard extends HTMLElement {
     el.power.title = m.on ? "Turn off" : "Turn on";
     el.power.classList.toggle("is-pending", pending?.kind === "power");
 
-    el.aqText.textContent = m.aqi ? AQI_LABEL[m.aqi] : "—";
+    el.aqText.textContent = m.aqi
+      ? `${AQI_LABEL[m.aqi]}${m.pm25 != null ? ` · ${m.pm25} µg/m³` : ""}`
+      : m.pm25 != null
+      ? `${m.pm25} µg/m³`
+      : "—";
 
     const showFilter = this._config.show_filter !== false && m.filterLife != null;
     el.filterFact.hidden = !showFilter;
@@ -978,7 +1164,13 @@ class OpenixCard extends HTMLElement {
     d.link.textContent =
       { ok: "Connected", syncing: "Connected", reconnecting: "Reconnecting…", offline: "Offline", missing: "Not found" }[m.link];
     d.air.textContent = m.aqi
-      ? `${AQI_LABEL[m.aqi]}${m.airRaw != null ? `, sensor reads ${m.airRaw}` : ""}`
+      ? `${AQI_LABEL[m.aqi]}${
+          m.pm25 != null
+            ? ` · ${m.pm25} µg/m³${m.api != null ? ` (${m.api}%)` : ""}`
+            : m.airRaw != null
+            ? `, sensor reads ${m.airRaw}`
+            : ""
+        }`
       : "—";
     d.light.textContent = m.ambientLight != null ? String(m.ambientLight) : "—";
     d.filter.textContent =
@@ -987,6 +1179,16 @@ class OpenixCard extends HTMLElement {
         : "—";
     d.latency.textContent = m.latencyMs != null ? `${m.latencyMs} ms` : "—";
     d.firmware.textContent = m.firmware || "—";
+    el.brightnessBox.hidden = !m.sib.brightness;
+    for (const button of el.brightnessBtns) {
+      button.disabled = !usable;
+      button.setAttribute("aria-checked", String(m.brightness === button.dataset.brightness));
+      button.classList.toggle("is-pending", pending?.kind === "brightness" && pending.value === button.dataset.brightness);
+    }
+    el.childLockBox.hidden = m.childLock == null;
+    el.childLock.disabled = !usable;
+    el.childLock.setAttribute("aria-checked", String(Boolean(m.childLock)));
+    el.childLock.classList.toggle("is-pending", pending?.kind === "childLock");
     el.restoreBox.hidden = m.restore == null;
     el.restore.setAttribute("aria-checked", String(Boolean(m.restore)));
     el.restore.classList.toggle("is-pending", pending?.kind === "restore");
@@ -1008,6 +1210,19 @@ const EDITOR_SCHEMA = [
       },
     },
   },
+  {
+    name: "style",
+    selector: {
+      select: {
+        mode: "dropdown",
+        options: [
+          { value: "auto", label: "Auto (by model)" },
+          { value: "flat", label: "Flat tower (C545, AM90, 5520, C909)" },
+          { value: "cylinder", label: "Cylinder (C710, C610, T500, T800, T1000)" },
+        ],
+      },
+    },
+  },
   { name: "show_filter", selector: { boolean: {} } },
   { name: "show_plasmawave", selector: { boolean: {} } },
 ];
@@ -1016,13 +1231,14 @@ const EDITOR_LABELS = {
   entity: "Purifier",
   name: "Name (optional)",
   finish: "Colour of your purifier",
+  style: "Purifier shape",
   show_filter: "Show filter life",
   show_plasmawave: "Show PlasmaWave switch",
 };
 
 class OpenixCardEditor extends HTMLElement {
   setConfig(config) {
-    this._config = { finish: "white", show_filter: true, show_plasmawave: true, ...config };
+    this._config = { finish: "white", style: "auto", show_filter: true, show_plasmawave: true, ...config };
     this._render();
   }
 
@@ -1060,7 +1276,7 @@ if (!window.customCards.some((card) => card.type === "openix-card")) {
   window.customCards.push({
     type: "openix-card",
     name: "Openix Air Purifier",
-    description: "Winix C545 air purifier: live air quality, modes, filter life and PlasmaWave.",
+    description: "Winix air purifier (C545, C710, and compatible models): live air quality, PM2.5, modes, filter life and PlasmaWave.",
     preview: true,
   });
 }
