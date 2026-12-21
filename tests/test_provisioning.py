@@ -775,6 +775,51 @@ def test_pair_commands_download_to_a_file_then_run_it() -> None:
     assert "-OutFile" in win and "-File" in win
 
 
+def _run_mac_command(tmp_path: Path, shell: str, curl_body: str) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """Run the Mac/Linux one-liner in a real shell with a stand-in `curl`; returns the result and its TMPDIR."""
+    bin_dir, tmp_dir = tmp_path / "bin", tmp_path / "tmp dir"
+    bin_dir.mkdir()
+    tmp_dir.mkdir()
+    curl = bin_dir / "curl"
+    curl.write_text(f"#!/bin/sh\n# called as: curl -fsSL URL -o FILE\n{curl_body}\n", encoding="utf-8")
+    curl.chmod(0o755)
+    mac, _win = pair_commands("http://ha.local:8123")
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "TMPDIR": str(tmp_dir)}
+    # A module another local user planted next to the download must not be imported by the helper.
+    (tmp_dir / "argparse.py").write_text("print('PLANTED MODULE RAN')\n", encoding="utf-8")
+    # The fixed name the command used to write to, pre-created by another local user.
+    (tmp_dir / "openix_pair.py").write_text("print('PRE-CREATED FILE')\n", encoding="utf-8")
+    res = subprocess.run([shell, "-c", mac], input="typed\n", capture_output=True, text=True, timeout=60, env=env)
+    return res, tmp_dir
+
+
+_POSIX_SHELLS = [
+    pytest.param(name, marks=pytest.mark.skipif(
+        os.name == "nt" or shutil.which(name) is None, reason=f"{name} not available"))
+    for name in ("bash", "zsh")
+]
+
+
+@pytest.mark.parametrize("shell", _POSIX_SHELLS)
+def test_mac_command_runs_the_helper_from_a_private_unique_file_and_removes_it(tmp_path: Path, shell: str) -> None:
+    helper = "import argparse, os, sys; print(oct(os.stat(sys.argv[0]).st_mode & 0o777), sys.argv[0], input())"
+    res, tmp_dir = _run_mac_command(tmp_path, shell, f"echo '{helper}' > \"$4\"")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "PLANTED" not in res.stdout and res.stderr == ""
+    # Owner-only, in TMPDIR, with a random part, and the keyboard still reaches the helper.
+    assert re.fullmatch(rf"0o600 {re.escape(str(tmp_dir))}/openix_pair\.\w{{6,}} typed\n", res.stdout), res.stdout
+    assert sorted(p.name for p in tmp_dir.iterdir()) == ["argparse.py", "openix_pair.py"]
+    assert (tmp_dir / "openix_pair.py").read_text(encoding="utf-8") == "print('PRE-CREATED FILE')\n"
+
+
+@pytest.mark.parametrize("shell", _POSIX_SHELLS)
+def test_mac_command_runs_nothing_and_leaves_nothing_when_the_download_fails(tmp_path: Path, shell: str) -> None:
+    res, tmp_dir = _run_mac_command(tmp_path, shell, "echo 'print(\"PARTIAL\")' > \"$4\"; exit 22")
+    assert res.stdout == ""
+    assert sorted(p.name for p in tmp_dir.iterdir()) == ["argparse.py", "openix_pair.py"]
+    assert (tmp_dir / "openix_pair.py").read_text(encoding="utf-8") == "print('PRE-CREATED FILE')\n"
+
+
 def _fake_hub(events: list[dict], newly: list[str]):
     return SimpleNamespace(
         pairing_active=True,

@@ -71,7 +71,13 @@ def pair_commands(ha_base: str) -> tuple[str, str]:
     # The URL is always a single-quoted literal, so nothing in it can end the argument or expand.
     script_url = _sh_single_quoted(f"{base}{PAIR_SCRIPT_PATH}")
     ps1_url = _ps_single_quoted(f"{base}{PAIR_PS1_PATH}")
-    mac = f'f="${{TMPDIR:-/tmp}}/openix_pair.py"; curl -fsSL {script_url} -o "$f" && python3 "$f"'
+    # /tmp is shared: mktemp creates an owner-only file under a name nobody can prepare in advance
+    # (the template must end in the X's for macOS), and -I keeps python3 from importing modules
+    # that someone else left next to it.
+    mac = (
+        'f="$(mktemp "${TMPDIR:-/tmp}/openix_pair.XXXXXX")" && '
+        f'curl -fsSL {script_url} -o "$f" && python3 -I "$f"; rm -f "$f"'
+    )
     win = (
         f"$f=\"$env:TEMP\\openix_pair.ps1\"; irm '{ps1_url}' -OutFile $f; "
         "powershell -NoProfile -ExecutionPolicy Bypass -File $f"
