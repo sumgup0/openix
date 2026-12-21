@@ -826,7 +826,8 @@ def _run_mac_command(tmp_path: Path, shell: str, curl_body: str) -> tuple[subpro
     (tmp_dir / "argparse.py").write_text("print('PLANTED MODULE RAN')\n", encoding="utf-8")
     # The fixed name the command used to write to, pre-created by another local user.
     (tmp_dir / "openix_pair.py").write_text("print('PRE-CREATED FILE')\n", encoding="utf-8")
-    res = subprocess.run([shell, "-c", mac], input="typed\n", capture_output=True, text=True, timeout=60, env=env)
+    res = subprocess.run([shell, "-c", mac], input="typed\n", capture_output=True, text=True, timeout=60, env=env,
+                         start_new_session=True)  # own process group, so a test can "press Ctrl-C" in it
     return res, tmp_dir
 
 
@@ -847,6 +848,26 @@ def test_mac_command_runs_the_helper_from_a_private_unique_file_and_removes_it(t
     assert re.fullmatch(rf"0o600 {re.escape(str(tmp_dir))}/openix_pair\.\w{{6,}} typed\n", res.stdout), res.stdout
     assert sorted(p.name for p in tmp_dir.iterdir()) == ["argparse.py", "openix_pair.py"]
     assert (tmp_dir / "openix_pair.py").read_text(encoding="utf-8") == "print('PRE-CREATED FILE')\n"
+
+
+@pytest.mark.parametrize("shell", _POSIX_SHELLS)
+@pytest.mark.parametrize("curl_body,status", [("exit 22", 22), ("echo 'raise SystemExit(3)' > \"$4\"", 3)])
+def test_mac_command_reports_the_status_of_the_step_that_failed(
+    tmp_path: Path, shell: str, curl_body: str, status: int
+) -> None:
+    res, _tmp_dir = _run_mac_command(tmp_path, shell, curl_body)
+    assert res.returncode == status, res.stdout + res.stderr
+
+
+@pytest.mark.parametrize("shell", _POSIX_SHELLS)
+@pytest.mark.parametrize("curl_body", [
+    pytest.param("kill -INT 0; sleep 5", id="during-download"),
+    pytest.param("echo 'import os; os.killpg(0, 2); input()' > \"$4\"", id="during-helper"),
+])
+def test_mac_command_removes_the_file_when_interrupted(tmp_path: Path, shell: str, curl_body: str) -> None:
+    res, tmp_dir = _run_mac_command(tmp_path, shell, curl_body)
+    assert res.returncode != 0
+    assert sorted(p.name for p in tmp_dir.iterdir()) == ["argparse.py", "openix_pair.py"]
 
 
 @pytest.mark.parametrize("shell", _POSIX_SHELLS)

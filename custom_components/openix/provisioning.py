@@ -73,10 +73,13 @@ def pair_commands(ha_base: str) -> tuple[str, str]:
     ps1_url = _ps_single_quoted(f"{base}{PAIR_PS1_PATH}")
     # /tmp is shared: mktemp creates an owner-only file under a name nobody can prepare in advance
     # (the template must end in the X's for macOS), and -I keeps python3 from importing modules
-    # that someone else left next to it.
+    # that someone else left next to it. The trap removes the file, also after Ctrl-C (INT is named
+    # because not every shell runs the EXIT trap then); the subshell keeps it out of the user's
+    # shell and returns the status of the step that failed.
     mac = (
-        'f="$(mktemp "${TMPDIR:-/tmp}/openix_pair.XXXXXX")" && '
-        f'curl -fsSL {script_url} -o "$f" && python3 -I "$f"; rm -f "$f"'
+        '(f="$(mktemp "${TMPDIR:-/tmp}/openix_pair.XXXXXX")" && '
+        """trap 'rm -f "$f"' EXIT INT && """
+        f'curl -fsSL {script_url} -o "$f" && python3 -I "$f")'
     )
     win = (
         f"$f=\"$env:TEMP\\openix_pair.ps1\"; irm '{ps1_url}' -OutFile $f; "
