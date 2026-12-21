@@ -654,10 +654,13 @@ def run(args):
             body2.extend(struct.pack("<H", len(ub)) + ub)
         body2.extend(struct.pack("<H", args.mqtt_port))
         body2.append(args.region & 0xFF)
+        # The handshake settled which MAC case the purifier keys with. Later replies use
+        # that key only: trying the other case again accepts garbage about once in 256
+        # replies, because PKCS7 unpadding passes by chance.
         skey = derive_secret_key(rkey, mac_ascii)
         sock.sendall(struct.pack("<I", len(hdr2) + len(body2)) + hdr2 + aes_ecb_encrypt_pkcs7(bytes(body2), skey))
         _, enc2 = recv_packet(sock)
-        plain2, _ = decrypt_response(enc2, rkey, mac_ascii.decode())
+        plain2 = aes_ecb_decrypt_pkcs7(enc2, skey)
         if not plain2 or plain2[0] != 0:
             print(f"[ERROR] Purifier rejected local endpoint configuration (code={{plain2.hex()}}).")
             return 1
@@ -667,7 +670,7 @@ def run(args):
         hdr3 = make_header(0x00, 0x03)
         sock.sendall(struct.pack("<I", len(hdr3)) + hdr3)
         _, enc3 = recv_packet(sock)
-        plain3, _ = decrypt_response(enc3, rkey, mac_ascii.decode())
+        plain3 = aes_ecb_decrypt_pkcs7(enc3, skey)
         aps = sorted(parse_dp0301(plain3), key=lambda x: x["rssi"], reverse=True)
         # Keep strongest AP per SSID for clean menu
         unique = []
@@ -695,7 +698,7 @@ def run(args):
         body4 = struct.pack("<H", len(sb)) + sb + struct.pack("<H", len(pb)) + pb + bytes.fromhex(normalize_mac(chosen["bssid"]))
         sock.sendall(struct.pack("<I", len(hdr4) + len(body4)) + hdr4 + aes_ecb_encrypt_pkcs7(body4, skey))
         _, enc4 = recv_packet(sock)
-        plain4, _ = decrypt_response(enc4, rkey, mac_ascii.decode())
+        plain4 = aes_ecb_decrypt_pkcs7(enc4, skey)
         if not plain4 or plain4[0] != 0:
             print("[ERROR] Purifier rejected Wi-Fi credentials.")
             return 1
@@ -1108,6 +1111,8 @@ try {
             $Mac = (Read-Host "      Enter the purifier MAC (e.g. 84:72:07:xx:xx:xx)").Trim()
         }
     }
+    # The handshake settled which MAC case the purifier keys with. Later replies use that
+    # key only: trying the other case again accepts garbage about once in 256 replies.
     $skey = $res1.Key
     $model = ([System.Text.Encoding]::UTF8.GetString($res1.Plain, 16, 32).Split([char]0)[0]).Trim()
     $wifiVer = ([System.Text.Encoding]::UTF8.GetString($res1.Plain, 65, 16).Split([char]0)[0]).Trim()
@@ -1131,7 +1136,7 @@ try {
     $pkt2 = (Pack-U32 ($hdr2.Length + $plain2Tx.Length)) + $hdr2 + $enc2Tx
     $stream.Write($pkt2, 0, $pkt2.Length)
     $enc2Rx = Recv-Packet $stream
-    $plain2Rx = (Decrypt-Response $enc2Rx $rkey $Mac).Plain
+    $plain2Rx = Invoke-AesEcb $enc2Rx $skey $false
     if ($plain2Rx.Length -lt 1 -or $plain2Rx[0] -ne 0) {
         throw "Purifier rejected local endpoint configuration."
     }
@@ -1143,7 +1148,7 @@ try {
     $pkt3 = (Pack-U32 $hdr3.Length) + $hdr3
     $stream.Write($pkt3, 0, $pkt3.Length)
     $enc3Rx = Recv-Packet $stream
-    $plain3 = (Decrypt-Response $enc3Rx $rkey $Mac).Plain
+    $plain3 = Invoke-AesEcb $enc3Rx $skey $false
     $total = [BitConverter]::ToUInt16($plain3, 0)
     $off = 2
     $aps = @()
@@ -1238,7 +1243,7 @@ try {
     $pkt4 = (Pack-U32 ($hdr4.Length + $plain4Tx.Length)) + $hdr4 + $enc4Tx
     $stream.Write($pkt4, 0, $pkt4.Length)
     $enc4Rx = Recv-Packet $stream
-    $plain4Rx = (Decrypt-Response $enc4Rx $rkey $Mac).Plain
+    $plain4Rx = Invoke-AesEcb $enc4Rx $skey $false
     if ($plain4Rx.Length -lt 1 -or $plain4Rx[0] -ne 0) {
         throw "Purifier rejected Wi-Fi credentials."
     }
