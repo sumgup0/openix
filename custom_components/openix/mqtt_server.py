@@ -80,6 +80,15 @@ _LOGGER = logging.getLogger(__name__)
 # topic separators, whitespace, control and non-ASCII characters out.
 DEVICE_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}")
 
+# The model id comes from the same client (MQTT topic or report) and is logged, saved and
+# shown as the device model and name, so it is held to the same kind of shape: an ASCII
+# token of at most 32 characters. Seen on hardware: `C545`, `C710_US`.
+MODEL_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}")
+
+
+def _valid_model_id(model_id: object) -> bool:
+    return isinstance(model_id, str) and MODEL_ID_RE.fullmatch(model_id) is not None
+
 
 class OpenixCommandError(Exception):
     """A purifier command could not be delivered or was not confirmed by the purifier.
@@ -334,6 +343,9 @@ class OpenixMqttServer:
         restore_after_power_loss: bool | None = None,
     ) -> OpenixDevice:
         """Pre-register a known purifier from storage / HA device registry on startup."""
+        if not _valid_model_id(model_id):
+            # Saved before the model id was checked, or edited by hand in the device registry
+            model_id = None
         dev = self.devices.get(device_id)
         if dev is None:
             dev = OpenixDevice(
@@ -678,6 +690,8 @@ class OpenixMqttServer:
         """
         if not isinstance(device_id, str) or not DEVICE_ID_RE.fullmatch(device_id):
             self._refuse(device_id, peer_ip, client_cn, "malformed device id")
+        if not _valid_model_id(model_id):
+            self._refuse(device_id, peer_ip, client_cn, "malformed model id")
         refusal = self._bind_refusal(device_id, mac_hint, bound_device)
         if refusal is not None:
             self._refuse(device_id, peer_ip, client_cn, refusal)
@@ -763,7 +777,7 @@ class OpenixMqttServer:
         dev_group = values.get("deviceGroup")
         model_id = values.get("modelId")
         api_no = str(values.get("apiNo", ""))
-        if not dev_id or not dev_group or not isinstance(model_id, str) or not model_id:
+        if not dev_id or not dev_group or not isinstance(model_id, str) or not _valid_model_id(model_id):
             return bound_device
         if bound_device is not None and dev_id != bound_device.device_id:
             # One connection speaks for one purifier; a report for another id is ignored
