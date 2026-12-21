@@ -147,12 +147,13 @@ class FakePurifier:
     """
 
     def __init__(
-        self, pki: Pki, port: int, *, mac: str = MAC, device_id: str = DEVICE_ID
+        self, pki: Pki, port: int, *, mac: str = MAC, device_id: str = DEVICE_ID, model: str = "C545"
     ) -> None:
         self._pki = pki
         self._port = port
         self.mac = mac
         self.device_id = device_id
+        self.model = model  # the model id the unit names in its topics and reports
         # The pre-made certificate belongs to the default unit; a new unit must call provision()
         self._credentials: tuple[str, str] | None = (
             (pki.device_cert_pem, pki.device_key_pem) if mac == MAC else None
@@ -171,7 +172,7 @@ class FakePurifier:
 
     @property
     def control_topic(self) -> str:
-        return f"Winix/Control/Air01/C545/{self.device_id}"
+        return f"Winix/Control/Air01/{self.model}/{self.device_id}"
 
     async def provision(self, auth_port: int) -> None:
         """Fetch the client certificate from the local /auth server, as a factory-reset unit does."""
@@ -235,7 +236,7 @@ class FakePurifier:
         self._reader, self._writer = reader, writer
         self._task = asyncio.create_task(self._run(reader, writer))
         if announce:
-            await self.send("A100", {}, topic=f"Winix/Conn/Air01/C545/{self.device_id}")
+            await self.send("A100", {}, topic=f"Winix/Conn/Air01/{self.model}/{self.device_id}")
 
     async def _run(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         with contextlib.suppress(asyncio.IncompleteReadError, ssl.SSLError, OSError):
@@ -267,7 +268,7 @@ class FakePurifier:
     ) -> None:
         """Publish one Winix event (A100/A210/A220/A240...) to the broker."""
         assert self._writer is not None
-        topic = topic or f"Winix/Event/Air01/C545/{self.device_id}"
+        topic = topic or f"Winix/Event/Air01/{self.model}/{self.device_id}"
         self._pid += 1
         message = json.dumps(
             {
@@ -275,7 +276,7 @@ class FakePurifier:
                 "values": {
                     "apiNo": api_no,
                     "deviceGroup": "Air01",
-                    "modelId": "C545",
+                    "modelId": self.model,
                     "attributes": attributes,
                 },
             }
