@@ -483,3 +483,101 @@ def test_a100_reconnect_preserves_state_and_power_outage_cold_boot_triggers_resu
             await asyncio.wait_for(mqtt_srv.async_stop(), timeout=3.0)
 
     asyncio.run(_run())
+
+
+def test_non_c545_model_c710_subscribe_events_and_command() -> None:
+    async def _run() -> None:
+        cert_store = OpenixCertStore(_MemoryStore())
+        await cert_store.async_load()
+        srv_cert_pem = _seed_test_server_cert(cert_store, host="localhost")
+        dev_cert_pem, dev_key_pem = cert_store.mint_device_credentials("AABBCC445566")
+
+        mqtt_srv = OpenixMqttServer(cert_store, bind_host="127.0.0.1", port=0)
+        await mqtt_srv.async_start()
+        assert mqtt_srv._server is not None
+        mqtt_port = mqtt_srv._server.sockets[0].getsockname()[1]
+
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                cpath = Path(td) / "dev.crt"
+                kpath = Path(td) / "dev.key"
+                cpath.write_text(dev_cert_pem, encoding="ascii")
+                kpath.write_text(dev_key_pem, encoding="ascii")
+                os.chmod(kpath, 0o600)
+
+                cli_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                cli_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+                cli_ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+                cli_ctx.set_ciphers("AES128-SHA256:AES256-SHA256")
+                cli_ctx.load_verify_locations(cadata=srv_cert_pem)
+                cli_ctx.load_cert_chain(certfile=str(cpath), keyfile=str(kpath))
+
+                reader, writer = await asyncio.open_connection(
+                    "127.0.0.1", mqtt_port, ssl=cli_ctx, server_hostname="localhost"
+                )
+                try:
+                    dev_id = "AABBCC445566_c710"
+                    writer.write(_build_connect_pkt("c710-test"))
+                    await writer.drain()
+                    assert (await read_mqtt_packet(reader))[0] == MQTT_CONNACK
+
+                    writer.write(_build_subscribe_pkt(1, f"Winix/Control/Air01/C710_US/{dev_id}"))
+                    await writer.drain()
+                    suback = await read_mqtt_packet(reader)
+                    assert suback is not None and suback[0] == MQTT_SUBACK
+                    assert suback[2][2:] == b"\x01"
+
+                    a210 = json.dumps(
+                        {
+                            "header": {"deviceId": dev_id},
+                            "values": {
+                                "apiNo": "A210",
+                                "deviceGroup": "Air01",
+                                "modelId": "C710_US",
+                                "attributes": {"A02": "1", "A03": "01", "A04": "01", "A07": "1", "S07": "01"},
+                            },
+                        }
+                    ).encode()
+                    writer.write(
+                        build_mqtt_publish(f"Winix/Event/Air01/C710_US/{dev_id}", a210, qos=1, packet_id=2)
+                    )
+                    await writer.drain()
+                    assert (await read_mqtt_packet(reader))[0] == MQTT_PUBACK
+                    await asyncio.sleep(0.05)
+
+                    dev = mqtt_srv.devices[dev_id]
+                    assert dev.model_id == "C710_US"
+                    assert dev.state.power is True
+
+                    cmd_task = asyncio.create_task(mqtt_srv.async_send_command(dev_id, "A04", "03"))
+                    pkt = await read_mqtt_packet(reader)
+                    assert pkt is not None and pkt[0] == MQTT_PUBLISH
+                    topic, _, pid, cmd_payload = parse_mqtt_publish(pkt[1], pkt[2])
+                    assert topic == f"Winix/Control/Air01/C710_US/{dev_id}"
+                    assert json.loads(cmd_payload)["values"]["modelId"] == "C710_US"
+                    assert pid is not None
+                    writer.write(build_mqtt_puback(pid))
+                    a210_high = json.dumps(
+                        {
+                            "header": {"deviceId": dev_id},
+                            "values": {
+                                "apiNo": "A210",
+                                "deviceGroup": "Air01",
+                                "modelId": "C710_US",
+                                "attributes": {"A02": "1", "A03": "02", "A04": "03", "A07": "1", "S07": "01"},
+                            },
+                        }
+                    ).encode()
+                    writer.write(
+                        build_mqtt_publish(f"Winix/Event/Air01/C710_US/{dev_id}", a210_high, qos=1, packet_id=3)
+                    )
+                    await writer.drain()
+                    assert await cmd_task is True
+                    assert dev.state.fan_speed == "high"
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
+        finally:
+            await asyncio.wait_for(mqtt_srv.async_stop(), timeout=3.0)
+
+    asyncio.run(_run())

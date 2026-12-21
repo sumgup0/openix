@@ -96,6 +96,7 @@ def _purifier(dev: OpenixDevice, now_wall: float, now_mono: float) -> dict[str, 
             "first_a210_off": dev.session_first_a210_off,
         },
         "has_resume_snapshot": dev.resume_candidate is not None,
+        "seen_attributes": sorted(dev.state.seen_attributes),
         "state": dev.state.to_dict(),
     }
 

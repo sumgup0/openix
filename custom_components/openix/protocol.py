@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
 import re
@@ -13,19 +13,31 @@ from typing import Any
 
 from .const import (
     AQI_CODE_TO_LEVEL,
+    ATTR_AIR_PURIFICATION_INDEX,
     ATTR_AMBIENT_LIGHT,
     ATTR_AQI_LEVEL,
     ATTR_AQI_RAW,
+    ATTR_CHILD_LOCK,
+    ATTR_CO2,
+    ATTR_DISPLAY_BRIGHTNESS,
     ATTR_FAN,
+    ATTR_FAN_RPM,
     ATTR_FILTER_HOURS,
     ATTR_INDICATOR,
     ATTR_MCU_VER,
     ATTR_MODE,
     ATTR_PLASMA,
+    ATTR_PM1,
+    ATTR_PM1_LEVEL,
+    ATTR_PM10,
+    ATTR_PM10_LEVEL,
+    ATTR_PM25,
+    ATTR_PM25_LEVEL,
     ATTR_POWER,
     ATTR_RATED_HOURS,
     ATTR_WIFI_VER,
     C545_DEFAULT_RATED_HOURS,
+    CODE_TO_BRIGHTNESS,
     CODE_TO_FAN_SPEED,
     FAN_OFF,
     FAN_SLEEP,
@@ -50,7 +62,7 @@ MQTT_PINGRESP = 13
 MQTT_DISCONNECT = 14
 
 MAX_MQTT_PACKET_SIZE = 65536
-CONTROL_TOPIC_RE = re.compile(r"^Winix/Control/([^/+#]+)/C545/([^/+#]+)$")
+CONTROL_TOPIC_RE = re.compile(r"^Winix/Control/([^/+#]+)/([^/+#]+)/([^/+#]+)$")
 
 
 # ---------------------------------------------------------------------------
@@ -233,8 +245,16 @@ class PurifierState:
     mode: str = MODE_AUTO  # "auto" | "manual"
     fan_speed: str = FAN_OFF  # "off" | "low" | "medium" | "high" | "turbo" | "sleep"
     plasmawave: bool = False
-    air_quality: str | None = None  # "good" | "fair" | "poor"
-    air_quality_raw: int | None = None  # S08 raw sensor value
+    child_lock: bool | None = None  # A08 (C710 and similar)
+    display_brightness: str | None = None  # A16: "off" | "low" | "medium" | "high"
+    air_quality: str | None = None  # "good" | "fair" | "poor" | "very_poor" (S07/S03/S05/S01)
+    air_quality_raw: int | None = None  # S08 raw gas/odor sensor value (C545)
+    pm1: int | None = None  # S02 laser PM1.0 in ug/m3
+    pm25: int | None = None  # S04 laser PM2.5 in ug/m3 (C710 and similar)
+    pm10: int | None = None  # S06 laser PM10 in ug/m3
+    co2: int | None = None  # S17 CO2 in ppm
+    fan_rpm: int | None = None  # S15 fan motor RPM
+    air_purification_index: int | None = None  # S18 air purification index % (C710)
     ambient_light: int | None = None  # S14 raw ambient light sensor
     filter_hours: int | None = None  # A21 operating hours
     rated_hours: int = C545_DEFAULT_RATED_HOURS  # P01 rated hours (default 6480)
@@ -242,6 +262,7 @@ class PurifierState:
     mcu_version: str | None = None  # V02
     indicator_code: str | None = None  # A05
     error_code: str | None = None  # A230
+    seen_attributes: set[str] = field(default_factory=set)
     last_reported: float = 0.0
     last_command_latency_ms: int | None = None
 
@@ -270,14 +291,23 @@ class PurifierState:
             "mode": self.mode,
             "fan_speed": self.fan_speed,
             "plasmawave": self.plasmawave,
+            "child_lock": self.child_lock,
+            "display_brightness": self.display_brightness,
             "air_quality": self.air_quality,
             "air_quality_raw": self.air_quality_raw,
+            "pm1": self.pm1,
+            "pm25": self.pm25,
+            "pm10": self.pm10,
+            "co2": self.co2,
+            "fan_rpm": self.fan_rpm,
+            "air_purification_index": self.air_purification_index,
             "ambient_light": self.ambient_light,
             "filter_hours": self.filter_hours,
             "rated_hours": self.rated_hours,
             "wifi_version": self.wifi_version,
             "mcu_version": self.mcu_version,
             "indicator_code": self.indicator_code,
+            "seen_attributes": sorted(self.seen_attributes),
             "last_reported": self.last_reported,
         }
 
@@ -287,7 +317,15 @@ class PurifierState:
         mode = data.get("mode")
         fan_speed = data.get("fan_speed")
         aqi = data.get("air_quality")
+        brightness = data.get("display_brightness")
+        raw_lock = data.get("child_lock")
         rated = _parse_int(data.get("rated_hours"))
+        raw_seen = data.get("seen_attributes")
+        seen = (
+            {str(k) for k in raw_seen if isinstance(k, str) and k}
+            if isinstance(raw_seen, list)
+            else set()
+        )
         return cls(
             has_status=bool(data.get("has_status", False)),
             power=bool(data.get("power", False)),
@@ -298,14 +336,27 @@ class PurifierState:
                 else FAN_OFF
             ),
             plasmawave=bool(data.get("plasmawave", False)),
+            child_lock=bool(raw_lock) if isinstance(raw_lock, bool) else None,
+            display_brightness=(
+                brightness
+                if isinstance(brightness, str) and brightness in CODE_TO_BRIGHTNESS.values()
+                else None
+            ),
             air_quality=aqi if aqi in AQI_CODE_TO_LEVEL.values() else None,
             air_quality_raw=_parse_int(data.get("air_quality_raw")),
+            pm1=_parse_int(data.get("pm1")),
+            pm25=_parse_int(data.get("pm25")),
+            pm10=_parse_int(data.get("pm10")),
+            co2=_parse_int(data.get("co2")),
+            fan_rpm=_parse_int(data.get("fan_rpm")),
+            air_purification_index=_parse_int(data.get("air_purification_index")),
             ambient_light=_parse_int(data.get("ambient_light")),
             filter_hours=_parse_int(data.get("filter_hours")),
             rated_hours=rated if rated and rated > 0 else C545_DEFAULT_RATED_HOURS,
             wifi_version=str(data["wifi_version"]) if data.get("wifi_version") else None,
             mcu_version=str(data["mcu_version"]) if data.get("mcu_version") else None,
             indicator_code=str(data["indicator_code"]) if data.get("indicator_code") else None,
+            seen_attributes=seen,
             last_reported=_parse_float(data.get("last_reported")),
         )
 
@@ -355,14 +406,35 @@ def apply_winix_event(
         return matched_attrs
 
     if api_no == "A220":
-        # Note: A220 S07 uses a different representation ("1.0" vs "01"), so only update
-        # raw integer readings from A220 when present; A210 is authoritative for state & AQI.
+        for k in attributes:
+            if isinstance(k, str) and k:
+                state.seen_attributes.add(k)
+        # Note: A220 S07/S03 use float strings ("1.0" vs "01"), so only update numeric
+        # sensor readings from A220 when present; A210 is authoritative for state & AQI level.
+        s02 = _parse_int(attributes.get(ATTR_PM1))
+        if s02 is not None:
+            state.pm1 = s02
+        s04 = _parse_int(attributes.get(ATTR_PM25))
+        if s04 is not None:
+            state.pm25 = s04
+        s06 = _parse_int(attributes.get(ATTR_PM10))
+        if s06 is not None:
+            state.pm10 = s06
         s08 = _parse_int(attributes.get(ATTR_AQI_RAW))
         if s08 is not None:
             state.air_quality_raw = s08
         s14 = _parse_int(attributes.get(ATTR_AMBIENT_LIGHT))
         if s14 is not None:
             state.ambient_light = s14
+        s15 = _parse_int(attributes.get(ATTR_FAN_RPM))
+        if s15 is not None:
+            state.fan_rpm = s15
+        s17 = _parse_int(attributes.get(ATTR_CO2))
+        if s17 is not None:
+            state.co2 = s17
+        s18 = _parse_int(attributes.get(ATTR_AIR_PURIFICATION_INDEX))
+        if s18 is not None:
+            state.air_purification_index = s18
         return matched_attrs
 
     if api_no != "A210":
@@ -373,6 +445,8 @@ def apply_winix_event(
     state.last_reported = time.time()
 
     for k, v in attributes.items():
+        if isinstance(k, str) and k:
+            state.seen_attributes.add(k)
         if isinstance(v, str):
             matched_attrs[k] = v
 
@@ -396,13 +470,35 @@ def apply_winix_event(
     if a07 in ("0", "1"):
         state.plasmawave = a07 == "1"
 
+    a08 = str(attributes.get(ATTR_CHILD_LOCK, ""))
+    if a08 in ("0", "1"):
+        state.child_lock = a08 == "1"
+
+    a16 = str(attributes.get(ATTR_DISPLAY_BRIGHTNESS, ""))
+    if a16 in CODE_TO_BRIGHTNESS:
+        state.display_brightness = CODE_TO_BRIGHTNESS[a16]
+
     a05 = attributes.get(ATTR_INDICATOR)
     if isinstance(a05, str) and a05:
         state.indicator_code = a05
 
-    s07 = str(attributes.get(ATTR_AQI_LEVEL, ""))
-    if s07 in AQI_CODE_TO_LEVEL:
-        state.air_quality = AQI_CODE_TO_LEVEL[s07]
+    for aqi_key in (ATTR_AQI_LEVEL, ATTR_PM25_LEVEL, ATTR_PM10_LEVEL, ATTR_PM1_LEVEL):
+        code = str(attributes.get(aqi_key, ""))
+        if code in AQI_CODE_TO_LEVEL:
+            state.air_quality = AQI_CODE_TO_LEVEL[code]
+            break
+
+    s02 = _parse_int(attributes.get(ATTR_PM1))
+    if s02 is not None:
+        state.pm1 = s02
+
+    s04 = _parse_int(attributes.get(ATTR_PM25))
+    if s04 is not None:
+        state.pm25 = s04
+
+    s06 = _parse_int(attributes.get(ATTR_PM10))
+    if s06 is not None:
+        state.pm10 = s06
 
     s08 = _parse_int(attributes.get(ATTR_AQI_RAW))
     if s08 is not None:
@@ -411,6 +507,18 @@ def apply_winix_event(
     s14 = _parse_int(attributes.get(ATTR_AMBIENT_LIGHT))
     if s14 is not None:
         state.ambient_light = s14
+
+    s15 = _parse_int(attributes.get(ATTR_FAN_RPM))
+    if s15 is not None:
+        state.fan_rpm = s15
+
+    s17 = _parse_int(attributes.get(ATTR_CO2))
+    if s17 is not None:
+        state.co2 = s17
+
+    s18 = _parse_int(attributes.get(ATTR_AIR_PURIFICATION_INDEX))
+    if s18 is not None:
+        state.air_purification_index = s18
 
     a21 = _parse_int(attributes.get(ATTR_FILTER_HOURS))
     if a21 is not None:
