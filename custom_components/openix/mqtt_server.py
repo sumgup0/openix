@@ -83,6 +83,11 @@ DEVICE_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}")
 # The model id comes from the same client (MQTT topic or report) and is logged, saved and
 # shown as the device model and name, so it is held to the same kind of shape: an ASCII
 # token of at most 32 characters. Seen on hardware: `C545`, `C710_US`.
+# Checked 2026-12-21 against the Winix cloud model catalogue captured in iprak/winix
+# (`data/model_info.json`): all 59 `modelId` values match, the longest is `TOWERXQ_WA`
+# (10 characters), and every one is capitals, digits and `_`. The neighbouring fields do
+# not all match (`modelGroupId` has `ZERO+` and a Korean name, `modelName` has spaces, `/`
+# and `*`), so loosen this before ever reading one of those instead. See docs/research.md.
 MODEL_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}")
 
 
