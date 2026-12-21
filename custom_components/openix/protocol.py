@@ -64,6 +64,56 @@ MQTT_DISCONNECT = 14
 MAX_MQTT_PACKET_SIZE = 65536
 CONTROL_TOPIC_RE = re.compile(r"^Winix/Control/([^/+#]+)/([^/+#]+)/([^/+#]+)$")
 
+# Attribute names a purifier reports are remembered per purifier (`seen_attributes`) so
+# entities can appear for models nobody has tested. The purifier chooses those names and the
+# set is saved to disk, so it is bounded twice: only names shaped like the real ones (one
+# capital letter and two or three digits: A02, S08, P01) are kept, and at most
+# MAX_UNKNOWN_SEEN_ATTRIBUTES that the integration does not itself read. Names it does read
+# are always kept, so a full set never hides a feature. Measured 2026-12-21 without the
+# bound: 20,000 reports with a fresh name each left 20,000 entries and a 4.2 MB payload.
+ATTRIBUTE_KEY_RE = re.compile(r"[A-Z][0-9]{2,3}")
+MAX_UNKNOWN_SEEN_ATTRIBUTES = 64
+KNOWN_ATTRIBUTE_KEYS: frozenset[str] = frozenset(
+    {
+        ATTR_AIR_PURIFICATION_INDEX,
+        ATTR_AMBIENT_LIGHT,
+        ATTR_AQI_LEVEL,
+        ATTR_AQI_RAW,
+        ATTR_CHILD_LOCK,
+        ATTR_CO2,
+        ATTR_DISPLAY_BRIGHTNESS,
+        ATTR_FAN,
+        ATTR_FAN_RPM,
+        ATTR_FILTER_HOURS,
+        ATTR_INDICATOR,
+        ATTR_MCU_VER,
+        ATTR_MODE,
+        ATTR_PLASMA,
+        ATTR_PM1,
+        ATTR_PM1_LEVEL,
+        ATTR_PM10,
+        ATTR_PM10_LEVEL,
+        ATTR_PM25,
+        ATTR_PM25_LEVEL,
+        ATTR_POWER,
+        ATTR_RATED_HOURS,
+        ATTR_WIFI_VER,
+    }
+)
+
+
+def note_seen_attribute(seen: set[str], key: object) -> None:
+    """Remember an attribute name a purifier reported, within the bounds described above."""
+    if not isinstance(key, str) or key in seen:
+        return
+    if key in KNOWN_ATTRIBUTE_KEYS:
+        seen.add(key)
+    elif (
+        ATTRIBUTE_KEY_RE.fullmatch(key)
+        and len(seen - KNOWN_ATTRIBUTE_KEYS) < MAX_UNKNOWN_SEEN_ATTRIBUTES
+    ):
+        seen.add(key)
+
 
 # ---------------------------------------------------------------------------
 # MQTT 3.1.1 wire codec
@@ -321,11 +371,11 @@ class PurifierState:
         raw_lock = data.get("child_lock")
         rated = _parse_int(data.get("rated_hours"))
         raw_seen = data.get("seen_attributes")
-        seen = (
-            {str(k) for k in raw_seen if isinstance(k, str) and k}
-            if isinstance(raw_seen, list)
-            else set()
-        )
+        # Same bounds as live reports: a list saved before they existed is trimmed here
+        seen: set[str] = set()
+        if isinstance(raw_seen, list):
+            for k in raw_seen:
+                note_seen_attribute(seen, k)
         return cls(
             has_status=bool(data.get("has_status", False)),
             power=bool(data.get("power", False)),
@@ -407,8 +457,7 @@ def apply_winix_event(
 
     if api_no == "A220":
         for k in attributes:
-            if isinstance(k, str) and k:
-                state.seen_attributes.add(k)
+            note_seen_attribute(state.seen_attributes, k)
         # Note: A220 S07/S03 use float strings ("1.0" vs "01"), so only update numeric
         # sensor readings from A220 when present; A210 is authoritative for state & AQI level.
         s02 = _parse_int(attributes.get(ATTR_PM1))
@@ -445,8 +494,7 @@ def apply_winix_event(
     state.last_reported = time.time()
 
     for k, v in attributes.items():
-        if isinstance(k, str) and k:
-            state.seen_attributes.add(k)
+        note_seen_attribute(state.seen_attributes, k)
         if isinstance(v, str):
             matched_attrs[k] = v
 
