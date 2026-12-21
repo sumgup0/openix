@@ -6,13 +6,14 @@ import pytest
 
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError, Unauthorized
+from homeassistant.helpers.translation import async_get_translations
 from homeassistant.setup import async_setup_component
 
 from custom_components.openix.acme import CertProvisionError
 from custom_components.openix.certs import OpenixCertStore
-from custom_components.openix.const import DOMAIN
+from custom_components.openix.const import BRIGHTNESS_OPTIONS, DOMAIN
 
-from openix_harness import FakePurifier, wait_for
+from openix_harness import DEVICE_ID, FakePurifier, wait_for
 
 ACTIONS = {
     "start_pairing": {},
@@ -188,3 +189,14 @@ async def test_send_attribute_rejects_bad_input_with_translated_errors(
         )
     assert other.value.translation_key == "not_an_openix_purifier"
     assert other.value.translation_placeholders == {"entity_id": "fan.not_ours"}
+
+
+async def test_an_unknown_display_brightness_is_a_translated_error(hass: HomeAssistant, hub) -> None:
+    # The select entity only offers known levels; this is the hub call any other caller makes
+    with pytest.raises(HomeAssistantError) as err:
+        await hub.async_set_display_brightness(DEVICE_ID, "blinding")
+    assert err.value.translation_domain == DOMAIN
+    assert err.value.translation_key == "unsupported_brightness"
+    texts = await async_get_translations(hass, "en", "exceptions", {DOMAIN})
+    message = texts[f"component.{DOMAIN}.exceptions.unsupported_brightness.message"]
+    assert all(level in message for level in BRIGHTNESS_OPTIONS)

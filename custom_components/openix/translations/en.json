@@ -354,6 +354,9 @@
     "unknown_device": {
       "message": "This purifier is not known to Openix."
     },
+    "unsupported_brightness": {
+      "message": "This display brightness is not supported. Choose off, low, medium or high."
+    },
     "not_an_openix_purifier": {
       "message": "{entity_id} is not an Openix purifier."
     },
