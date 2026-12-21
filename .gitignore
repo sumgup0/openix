@@ -15,3 +15,7 @@ scratch/
 certs/
 node_modules/
 relay/data/
+
+# Local planning and research notes: kept on disk, never published
+COURSE-CORRECT.md
+experiments/

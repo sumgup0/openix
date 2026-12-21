@@ -1,5 +1,5 @@
-# Lint only. The tree has not been reformatted, so `ruff format` is not a gate yet
-# (COURSE-CORRECT.md, M1b).
+# Lint only. The tree has not been reformatted, so `ruff format` is not a gate
+# until the existing findings are triaged.
 target-version = "py314"
 line-length = 120
 
