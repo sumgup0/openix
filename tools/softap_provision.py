@@ -444,7 +444,7 @@ def main() -> int:
             )
             sock.sendall(pkt2)
             dp_type, enc_body, _ = recv_packet(sock)
-            plain2, _ = decrypt_response(enc_body, random_key, mac_ascii.decode())
+            plain2 = aes_ecb_decrypt_pkcs7(enc_body, derive_secret_key(random_key, mac_ascii))
             ret2 = plain2[0] if plain2 else None
             print(f"[<-] DP0201 dp={dp_type.hex()} retCode={ret2} raw={plain2.hex()}")
             if ret2 != 0:
@@ -456,7 +456,7 @@ def main() -> int:
         print("[->] Sending DP0300 (Wi-Fi scan)...")
         sock.sendall(pkt3)
         dp_type, enc_body, _ = recv_packet(sock)
-        plain3, _ = decrypt_response(enc_body, random_key, mac_ascii.decode())
+        plain3 = aes_ecb_decrypt_pkcs7(enc_body, derive_secret_key(random_key, mac_ascii))
         scan = parse_dp0301(plain3)
         print(f"[<-] DP0301 retCode={scan['ret_code']} found {scan['total']} APs:")
         matched_bssid = args.bssid
@@ -481,7 +481,7 @@ def main() -> int:
         pkt4 = build_dp0400(random_key, mac_ascii, args.ssid, wifi_password, matched_bssid)
         sock.sendall(pkt4)
         dp_type, enc_body, _ = recv_packet(sock)
-        plain4, _ = decrypt_response(enc_body, random_key, mac_ascii.decode())
+        plain4 = aes_ecb_decrypt_pkcs7(enc_body, derive_secret_key(random_key, mac_ascii))
         ret4 = plain4[0] if plain4 else None
         print(f"[<-] DP0401 dp={dp_type.hex()} retCode={ret4}")
         if ret4 != 0:
