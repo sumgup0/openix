@@ -319,7 +319,8 @@ class ListenerLimits:
 # per-address handshake cap alone has to fit all of them: 16 is eight units with a stale attempt
 # each. The overall cap is twice that, so one misbehaving host can never use the whole budget.
 # Connections are twice the handshakes: a client without a valid certificate never gets past the
-# handshake, so at least half of the connection budget stays free for real sessions.
+# handshake, so half of the connection budget stays free for real sessions and for purifiers that
+# reconnect while strangers hold every handshake slot (see `handshake_proves_host`).
 # Cost ceiling: asyncio allocates a 256 KiB read buffer per TLS connection (measured on Python
 # 3.14.3: `SSLProtocol.max_size`), so 64 connections are about 16 MiB.
 BROKER_LIMITS = ListenerLimits(
@@ -344,11 +345,24 @@ class TlsGate:
     The listeners therefore accept plain TCP and hand every connection to `accept`, which
     refuses it before any TLS work is done or upgrades it with the listener's TLS context.
     The connection handler never sees a connection whose handshake did not complete.
+
+    With `handshake_proves_host` (the listener demands a client certificate), an address that
+    completed a handshake is exempt from the overall handshake cap from then on. Without that,
+    one device using two addresses could hold every slot and keep a purifier from reconnecting.
+    Its own per-address caps and the overall connection cap still apply.
     """
 
-    def __init__(self, limits: ListenerLimits, warn: Callable[[str], None]) -> None:
+    def __init__(
+        self,
+        limits: ListenerLimits,
+        warn: Callable[[str], None],
+        *,
+        handshake_proves_host: bool = False,
+    ) -> None:
         self._limits = limits
         self._warn = warn
+        self._handshake_proves_host = handshake_proves_host
+        self._proven_hosts: dict[str, None] = {}  # insertion ordered, latest last
         self._slots: set[_Slot] = set()
         self._refused = 0  # since the last log line
         self._last_warning: float | None = None
@@ -363,9 +377,18 @@ class TlsGate:
             return "too many unfinished TLS handshakes from this address"
         if len(self._slots) >= limits.connections:
             return "too many open connections"
-        if sum(slot.handshaking for slot in self._slots) >= limits.handshakes:
+        if (
+            host not in self._proven_hosts
+            and sum(slot.handshaking for slot in self._slots) >= limits.handshakes
+        ):
             return "too many unfinished TLS handshakes"
         return None
+
+    def _remember(self, host: str) -> None:
+        self._proven_hosts.pop(host, None)
+        self._proven_hosts[host] = None
+        if len(self._proven_hosts) > self._limits.connections:
+            del self._proven_hosts[next(iter(self._proven_hosts))]
 
     def _report(self, host: str, refusal: str) -> None:
         self._refused += 1
@@ -422,6 +445,8 @@ class TlsGate:
                 transport.abort()
                 return
             slot.handshaking = False
+            if self._handshake_proves_host:
+                self._remember(host)
             await handler(reader, writer)
 
         def ended(task: asyncio.Task[None]) -> None:
@@ -468,7 +493,9 @@ class OpenixMqttServer:
         self._server: asyncio.AbstractServer | None = None
         self._active_tasks: set[asyncio.Task[Any]] = set()
         self._gate = TlsGate(
-            BROKER_LIMITS, lambda message: _LOGGER.warning("Openix MQTT broker: %s", message)
+            BROKER_LIMITS,
+            lambda message: _LOGGER.warning("Openix MQTT broker: %s", message),
+            handshake_proves_host=True,  # strict mTLS: only our own Device CA gets this far
         )
         self.command_timeout_s = DEFAULT_COMMAND_TIMEOUT_S
 

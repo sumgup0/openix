@@ -286,6 +286,13 @@ def test_a_connection_cancelled_before_its_handshake_starts_leaves_no_slot_behin
     asyncio.run(go())
 
 
+def test_the_memory_of_proven_addresses_is_bounded_and_keeps_the_latest() -> None:
+    gate = mqtt_mod.TlsGate(mqtt_mod.ListenerLimits(2, 1, 1, 1), lambda _message: None)
+    for host in ("a", "b", "a", "c"):
+        gate._remember(host)
+    assert list(gate._proven_hosts) == ["a", "c"]
+
+
 # ------------------------------------------------------------------ real purifiers
 
 
