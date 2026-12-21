@@ -56,6 +56,11 @@ jobs:
       - name: Checkout the repository
         uses: actions/checkout@v7
 
+      # The worker tests call python3 to compare results with relay/server.py,
+      # which imports cryptography.
+      - name: Install the Python relay's dependencies
+        run: python3 -m pip install -r relay/requirements.txt
+
       - name: Relay worker tests
         run: node relay/worker/test_worker.mjs
 
