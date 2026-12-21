@@ -624,6 +624,14 @@ def test_pair_py_shows_control_characters_in_wifi_names_escaped_but_sends_them_r
     assert f"can see: {shown}" in res.stdout
 
 
+def test_pair_py_shows_harmless_unusual_characters_in_wifi_names_as_they_are() -> None:
+    printable = _load_script_namespace()["printable"]
+    for name in ("\u5bb6\u3000Net", "My\u00a0Net", "\uf8ff Net", "Caf\u00e9 \U0001f4f6"):
+        assert printable(name) == name
+    # Zero-width joiner, line and paragraph separators, DEL: invisible or line-breaking.
+    assert printable("a\u200db\u2028c\u2029d\x7f") == "a\\u200db\\u2028c\\u2029d\\x7f"
+
+
 def test_pair_py_never_prints_a_model_name_with_control_characters(tmp_path: Path) -> None:
     srv = FakePurifier("lower", [("Net", HOME_BSSID)], model=b"C5\x1b[2J45")
     try:

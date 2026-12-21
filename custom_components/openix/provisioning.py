@@ -144,6 +144,7 @@ import sys
 import time
 import json
 import ssl
+import unicodedata
 import urllib.request
 
 DEFAULT_BROKER_HOST = {broker_host!r}
@@ -473,7 +474,8 @@ def fetch_status(url):
 
 def printable(text):
     """Escape control characters for display: whoever broadcasts nearby chooses the Wi-Fi names in the scan."""
-    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
+    unsafe = ("Cc", "Cf", "Zl", "Zp")  # control, format (bidi), line and paragraph separators
+    return "".join(repr(c)[1:-1] if unicodedata.category(c) in unsafe else c for c in text)
 
 
 def connect_softap(args):
