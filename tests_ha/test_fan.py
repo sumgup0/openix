@@ -137,3 +137,48 @@ async def test_command_while_disconnected_fails_at_once_and_so_does_one_in_fligh
         await _call(hass, "turn_on", fan_id)
     assert offline.value.translation_key == "device_offline"
     assert time.monotonic() - started < 1.0
+
+
+async def test_turn_on_with_a_percentage_powers_on_and_sets_that_speed(
+    hass: HomeAssistant, online, entities
+) -> None:
+    purifier: FakePurifier = await online(A02="0", A03="01")
+    fan_id = entities.id("fan", "fan")
+
+    await _call(hass, "turn_on", fan_id, percentage=50)
+    await hass.async_block_till_done()
+
+    assert purifier.received == [("A02", "1"), ("A03", "02"), ("A04", "02")]
+    fan = hass.states.get(fan_id)
+    assert (fan.state, fan.attributes["percentage"], fan.attributes["preset_mode"]) == ("on", 50, None)
+
+
+async def test_turn_on_with_the_auto_preset_powers_on_into_auto(
+    hass: HomeAssistant, online, entities
+) -> None:
+    purifier: FakePurifier = await online(A02="0", A03="02", A04="02")
+    fan_id = entities.id("fan", "fan")
+
+    await _call(hass, "turn_on", fan_id, preset_mode="auto")
+    await hass.async_block_till_done()
+
+    assert purifier.received == [("A02", "1"), ("A03", "01")]
+    fan = hass.states.get(fan_id)
+    assert (fan.state, fan.attributes["preset_mode"]) == ("on", "auto")
+
+
+@pytest.mark.parametrize("how", ["turn_off", "zero_percent"])
+async def test_turn_off_and_zero_percent_both_send_only_power_off(
+    hass: HomeAssistant, online, entities, how: str
+) -> None:
+    purifier: FakePurifier = await online(A02="1", A03="02", A04="03")
+    fan_id = entities.id("fan", "fan")
+
+    if how == "turn_off":
+        await _call(hass, "turn_off", fan_id)
+    else:
+        await _call(hass, "set_percentage", fan_id, percentage=0)
+    await hass.async_block_till_done()
+
+    assert purifier.received == [("A02", "0")]
+    assert hass.states.get(fan_id).state == "off"
