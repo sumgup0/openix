@@ -144,13 +144,15 @@ class OpenixAuthServer:
             server.close()
             if hasattr(server, "close_clients"):
                 server.close_clients()
-            for w in list(self._active_writers):
-                await self._close_writer(w)
-            self._active_writers.clear()
-            # Connections still in their handshake are not in `_active_writers` yet
+            # Before the first await below: a handshake whose socket is torn down while its task
+            # still waits ends "successfully" without a transport, and asyncio then logs an
+            # AttributeError when the writer is collected (Python 3.14.3).
             tasks = list(self._tasks)
             for task in tasks:
                 task.cancel()
+            for w in list(self._active_writers):
+                await self._close_writer(w)
+            self._active_writers.clear()
             if tasks:
                 await asyncio.wait(tasks, timeout=SOCKET_CLOSE_TIMEOUT_S)
             try:
