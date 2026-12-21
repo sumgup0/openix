@@ -5,6 +5,10 @@ gated on approval of the decision memo in section 5. Nothing in the repo was cha
 Items marked `[inferred]` were not confirmed by the owner and must be before Phase 6.
 Items marked `[needs hardware]` cannot be settled without a C545.
 
+Updated 2026-12-21, `main` at `1a89457`: Plan v2 approved, M1b done, upstream v0.5.0
+merged. Sections 1-3 still describe v0.3.0; what v0.5.0 changes for the audit is in the
+addendum at the end of section 4.
+
 ## 1 - Inventory
 
 **Docs found**
@@ -151,6 +155,53 @@ Layers 1-3 change stored data and the trust boundary. Layer 4 depends on one exp
 **Not audited this pass** (not acquitted): the card internals, `config_flow.py` structure,
 translations, the quality-scale file, coverage numbers, whether `/auth` works off port 443.
 
+**Addendum 2026-12-21: upstream v0.5.0 (five commits, about 1,000 lines)**
+
+Upstream now accepts any Winix Air01 model id, adds C710 attributes (PM2.5, air
+purification index, child lock, display brightness), a `select` platform and model-matched
+card art. Read in full: the integration's Python diff. Read for one question only (does
+the model string reach markup): the card diff. It does not; the model is used for a
+pattern test and a cache key.
+
+Who can reach the two findings below: any client holding a certificate the broker
+accepts, speaking for its own device id. Today that includes any host on the network that
+asked `/auth` during a pairing window (A-04), so M2 narrows both but does not remove them.
+
+| # | Mechanism | Steelman | Rent payer | Verdict |
+| :--- | :--- | :--- | :--- | :--- |
+| A-16 | `seen_attributes`: every attribute key a purifier reports is kept in a set, saved to `openix.device_states`, listed in diagnostics, and each new key fires a dispatcher signal | Lets entities appear for models nobody has tested, without a model table | G1 for untested models | SIMPLIFY: keep the idea, record only keys the integration knows (a fixed list), cap the set |
+| A-17 | Model id taken from the MQTT topic or payload with no format check, then logged, saved, shown as the device model and name | Accepts models upstream has not listed | G1 | FIX: same pattern and length limit as the device id |
+| A-18 | Feature support guessed from a model-name prefix (`C710`, `C545`) as well as from seen attributes | Entities exist before the first report arrives | G2 | KEEP; note that a client can rename its own model and so add or drop its own entities |
+| A-19 | `async_set_display_brightness` raises a bare `ValueError` | none; an omission | quality bar (translated errors) | FIX, low priority: unreachable through the select entity, reachable from code |
+
+Measured for A-16 (2026-12-21, `protocol.py` driven directly, no broker): 20,000 reports
+with a fresh 200-character key each leave 20,000 entries and a 4.2 MB state payload, and
+the set survives a save and restore. Nothing caps it across packets; the save is debounced
+to once per 10 s. For A-17: `CONTROL_TOPIC_RE` accepts a model segment containing a line
+break and 5,000 characters. Not measured: the same through a live TLS session, and what
+Home Assistant does with a device name that long.
+
+Effect on the G4 reading above: still no route from the purifier's position into Home
+Assistant. A-16 adds a third exposure of the same kind as A-11: a certificate holder can
+grow Home Assistant's memory and its storage file without limit and force a write every
+10 s.
+
+Other notes on v0.5.0:
+
+- Upstream changed one broker test to expect a second device id to bind on one
+  connection. The fork kept its own assertions (one certificate, one purifier).
+- No `tests_ha` tests were added for the new entities. Combined coverage fell from 96 %
+  to 95.02 %, the CI floor; `switch.py` is at 86 %.
+- The persisted device record gained `model_id` and new state fields with no version id.
+  Old records load. M2 adds its fingerprint field to the same record and should version it.
+- The card now replaces the illustration markup when the model changes. The markup is
+  static, but `AGENTS.md` says the card is never re-rendered through `innerHTML` on a
+  state change; one of the two needs to give.
+- Fan shape is unchanged: no new preset.
+
+Not audited in v0.5.0 (not acquitted): the card's new drawing code beyond the one
+question above, the new strings and icons, `docs/` changes, upstream's new tests.
+
 ## 5 - Decision memo
 
 **Strategy: revise in place. Do not rebuild.**
@@ -184,9 +235,8 @@ needs); a from-scratch codec.
    change is needed. Cost: the relay gains a DNS write credential, a private address
    appears in public DNS under a random name, and routers with rebinding protection still
    need the manual step.
-4. **Minimum Home Assistant version (added 2026-12-20, see M1b).** The current floor,
-   2026.10.0, is the last release the abandoned test harness covers. Raise it to the
-   oldest release the new harness tests, or keep it and state that it is untested.
+4. **Minimum Home Assistant version (added 2026-12-20, see M1b).** Settled 2026-12-21:
+   raised from 2026.10.0 to 2026.11.0, the oldest release the new harness installs.
 
 **Risks**
 
@@ -266,6 +316,23 @@ Assistant release that users actually run.
 Done when: both suites and mypy pass on the pinned release in the container, the
 workflows pass on a fork push, and the measured coverage figure is written down.
 
+**M1b result (done 2026-12-21, fork PRs 8 and 9).**
+
+- Harness: `pytest-homeassistant[bluetooth]==2026.12.3` in `requirements_test.txt`. The
+  only test change was the package name in five import lines. `tests_ha` passed
+  unchanged on 2026.11.0, 2026.12.2 and 2026.12.3; no product change was needed.
+- The bluetooth extra is required: without it every test errors at setup.
+- CI on `main`: hassfest, HACS validation, both suites, mypy, worker checks all pass.
+  Coverage gate at 95 %; measured 96 % before the v0.5.0 merge, 95.02 % after.
+- Ruff runs report-only: 370 findings and 40 unformatted files before v0.5.0, not
+  re-counted since. Triage and the format decision are still open.
+- CI exposed a defect in the pairing helpers that predates the fork: after the handshake
+  they retried both MAC cases on later replies and accepted a wrong-key result about once
+  in 256. Fixed in all three copies with a pinned-key test for the Python helper (PR 9).
+  The PowerShell helper has no such test. Not tried on a purifier.
+- The fork now has Issues enabled and six topics, which HACS validation requires.
+- Left out: Dependabot does not watch `relay/requirements.txt`.
+
 **M2 - Issuance redesign (A-04).** Layers 1-3 always; layer 4 only if E1 passed. Pinning
 ships enabled only if E2 shows no lockout, otherwise behind a re-pair prompt. Persisted
 data gains a per-purifier certificate fingerprint with a version id; purifiers paired
@@ -274,11 +341,14 @@ pairing window is open. Design is written up and approved before code. Done when
 security budget items (a) and (b) are each demonstrated by a failing-then-passing test,
 and both real purifiers pair, survive a Home Assistant restart, and re-pair.
 
-**M3 - Listener limits and small fixes (A-11, A-12, A-13).** Caps on concurrent sockets
+**M3 - Listener limits and small fixes (A-11, A-12, A-13, A-16, A-17, A-19).** Bound
+`seen_attributes` to known keys and validate the model id (addendum in section 4); these
+two come first, since they are reachable today. Caps on concurrent sockets
 and in-flight handshakes for both listeners, sized so two or more purifiers reconnecting
 together (about 15 s each) are never refused. Escape the logged topic and printed Wi-Fi
 names; unique temp file in the Mac/Linux command. Done when: budget item (c) has a test,
-and both purifiers reconnect together after a broker restart.
+A-16 and A-17 each have a failing-then-passing test, and both purifiers reconnect together
+after a broker restart.
 
 **M4 - Isolation as the documented normal (A-15).** Only if E5 passed. Setup text and
 `docs/operations.md` state the exact rules a fenced purifier needs; optional bind address
@@ -294,6 +364,8 @@ store built into Home Assistant since 2026.11 (HACS folded into core), not a sep
 HACS listing. The facts below come from the owner's Fanimation repo and notes and are
 re-checked against Home Assistant documentation before any of them is acted on.
 
+- Tests in `tests_ha` for the v0.5.0 entities (select, child lock, the new sensors), so
+  coverage is not sitting on the CI floor.
 - Manifest: `categories` and `connectivity` values that fit a local Wi-Fi purifier;
   `loggers`; a decision on `quality_scale`; `documentation`, `issue_tracker` and
   `codeowners` set for whichever repository is published (fork or upstream).
