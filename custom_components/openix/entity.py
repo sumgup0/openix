@@ -72,6 +72,17 @@ class OpenixEntity(Entity):
         )
 
     @callback
+    def async_entity_id_changed(self, old_entity_id: str) -> None:
+        """Let Home Assistant rename the entity in place; nothing here depends on the entity_id.
+
+        Since Home Assistant 2026.11, a custom integration's entity class that defines its own
+        add or remove hooks (async_added_to_hass above) is removed and re-added on every
+        entity_id change unless it defines this method. That fallback ends in 2027.11, when
+        every entity is renamed in place: remove this method once hacs.json requires 2027.11.
+        """
+        super().async_entity_id_changed(old_entity_id)
+
+    @callback
     def _handle_update(self) -> None:
         self.async_write_ha_state()
 
