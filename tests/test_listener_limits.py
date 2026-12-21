@@ -320,6 +320,36 @@ def test_a_live_purifier_is_untouched_while_its_own_address_is_over_the_cap(pki:
     asyncio.run(go())
 
 
+def test_a_known_purifier_can_reconnect_while_strangers_fill_the_overall_handshake_cap(pki: Pki) -> None:
+    # One device can take several addresses, so per-address caps alone would let it hold every
+    # handshake slot and keep a purifier that dropped off the network from coming back.
+    async def go() -> None:
+        async with broker(pki) as net:
+            _reader, writer = await net.session()
+            writer.close()
+            await asyncio.sleep(0.2)
+            held = await net.idles(16, "127.0.0.2") + await net.idles(16, "127.0.0.3")
+            assert await refused(await net.idle("127.0.0.4"))  # never proved itself
+            await net.session()
+            # ... but a known address is still held to its own share
+            assert await count_refused(await net.idles(17)) == 1
+            assert await count_refused(held) == 0
+
+    asyncio.run(go())
+
+
+def test_a_finished_pairing_handshake_earns_no_exemption(pki: Pki) -> None:
+    # /auth asks for no client certificate, so anyone can finish its handshake
+    async def go() -> None:
+        async with auth(pki) as net:
+            await _https_get(net.port, "/auth/register/token/AABBCC112233", pki.server_pem)
+            await net.idles(8, "127.0.0.2")
+            await net.idles(8, "127.0.0.3")
+            assert await refused(await net.idle())
+
+    asyncio.run(go())
+
+
 def test_established_sessions_count_against_the_connection_cap_and_free_it_when_they_end(pki: Pki) -> None:
     async def go() -> None:
         async with broker(pki) as net:
