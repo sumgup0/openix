@@ -465,6 +465,35 @@ async def test_subscribe_with_only_rejected_topics_binds_nothing(rig: Rig) -> No
     assert not rig.server.devices and not rig.new
 
 
+@pytest.mark.parametrize(
+    "model",
+    ["C545 x", "C5\n45 WARNING forged", "A" * 33, "-C545", "C545\u00e9", "C545;rm"],
+)
+@scenario()
+async def test_subscribe_with_a_malformed_model_id_is_refused_and_binds_nothing(rig: Rig, model: str) -> None:
+    # The model id is logged, saved and shown as the device name, so it gets the same
+    # treatment as the device id: a short ASCII token, or the bind is refused.
+    link = Link(rig.server)
+    await link.connect()
+    assert await link.subscribe((f"Winix/Control/Air01/{model}/{DEV}", 1)) == [0x80]
+    assert not rig.server.devices and not rig.new
+
+
+@scenario()
+async def test_a_report_naming_a_malformed_model_id_is_ignored(rig: Rig) -> None:
+    link = Link(rig.server)
+    await link.attach()
+    link.event("A210", {"A02": "1"}, model="C5\n45")
+    await sync(link)
+    assert dev_of(rig).model_id == "C545" and not dev_of(rig).state.power
+
+
+@scenario()
+async def test_a_stored_malformed_model_id_falls_back_to_the_default(rig: Rig) -> None:
+    assert rig.server.seed_device("SEEDED1", model_id="C5\n45 " + "A" * 100).model_id == "C545"
+    assert rig.server.seed_device("SEEDED2", model_id="C710_US").model_id == "C710_US"
+
+
 @scenario()
 async def test_malformed_subscribe_ends_the_session(rig: Rig) -> None:
     link = Link(rig.server)
