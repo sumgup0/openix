@@ -91,6 +91,7 @@ class FakePurifier:
         self.mac_ascii = (self.mac_ascii.lower() if mac_case == "lower" else self.mac_ascii.upper()).encode()
         self.ssids = ssids if ssids is not None else []
         self.received: dict = {}
+        self.rkey = b""  # session key the helper sent in DP0100
         self.error: Exception | None = None
         self.srv = socket.socket()
         self.srv.bind(("127.0.0.1", 0))
@@ -125,7 +126,7 @@ class FakePurifier:
                 if dp == b"\x00\x01":
                     body = _recv(conn, dlen - 16)
                     assert body[0] == 1 and len(body) == 5
-                    rkey = body[1:]
+                    rkey = self.rkey = body[1:]
                     plain = (
                         b"WINIX-AB".ljust(16, b"\0") + self.model.ljust(32, b"\0") + b"\x00"
                         + b"1.3.0".ljust(16, b"\0") + b"7596".ljust(16, b"\0")
@@ -407,6 +408,34 @@ def test_pair_ps1_hidden_network_and_wrong_mac(tmp_path: Path) -> None:
     finally:
         srv.close()
     assert res.returncode == 1 and "5 GHz" in res.stdout
+
+
+@pytest.mark.skipif(_pwsh() is None, reason="PowerShell (pwsh) not installed")
+def test_pair_ps1_reads_later_replies_with_the_key_the_handshake_settled(tmp_path: Path) -> None:
+    # Same collision as the pair.py test above. The helper has no way to set its session key, so
+    # the test pins it by rewriting the one line that draws it, in the test's own copy.
+    rkey = _rkey_whose_wrong_case_decrypt_passes_padding()
+    draw = "try { $rng.GetBytes($rkey) } finally { $rng.Dispose() }"
+    text = render_pair_ps1(broker_host=BROKER, auth_url=AUTH, mqtt_port=PORT)
+    assert text.count(draw) == 1
+    script = tmp_path / "openix_pair.ps1"
+    script.write_text(
+        text.replace(draw, f"$rkey = [byte[]]@({', '.join(str(b) for b in rkey)})"), encoding="utf-8"
+    )
+    srv = FakePurifier("upper", [("Home WiFi", HOME_BSSID)])
+    try:
+        res = subprocess.run(
+            [_pwsh(), "-NoProfile", "-NonInteractive", "-File", str(script), "-SoftApHost", "127.0.0.1",
+             "-SoftApPort", str(srv.port), *_PS_QUIET, "-Mac", MAC, "-Ssid", "Home WiFi", "-Password", "plain pass"],
+            capture_output=True, text=True, timeout=90, encoding="utf-8",
+            env={**os.environ, "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT": "1"},
+        )
+    finally:
+        srv.close()
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert srv.error is None
+    assert srv.rkey == rkey  # the pinned key really was the one on the wire
+    assert srv.received["dp0400"] == {"ssid": "Home WiFi", "password": "plain pass", "bssid": HOME_BSSID}
 
 
 def test_pair_py_waits_for_the_hotspot_then_completes(tmp_path: Path) -> None:
