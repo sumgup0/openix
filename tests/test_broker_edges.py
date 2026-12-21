@@ -457,6 +457,47 @@ async def test_subscribe_grants_at_most_qos1_rejects_foreign_topics_and_a_second
     assert link.writer.closed and not dev_of(rig).connected
 
 
+def one_line_each(caplog: pytest.LogCaptureFixture, limit: int) -> list[str]:
+    messages = [r.getMessage() for r in caplog.records if r.name == mqtt_mod.__name__]
+    for message in messages:
+        assert message.isprintable() and message.isascii(), message
+        assert len(message) <= limit, len(message)
+    return messages
+
+
+@pytest.mark.parametrize(
+    "topic", ["evil\n2026-12-21 ERROR forged \x1b[31mline", "x" * 5000], ids=["newline", "long"]
+)
+@scenario()
+async def test_a_rejected_topic_is_logged_escaped_and_bounded(
+    rig: Rig, caplog: pytest.LogCaptureFixture, topic: str
+) -> None:
+    caplog.set_level("WARNING")
+    link = Link(rig.server)
+    await link.connect()
+    assert await link.subscribe((topic, 1)) == [0x80]
+    (message,) = one_line_each(caplog, 200)
+    assert "Rejected unexpected MQTT subscribe topic" in message and topic[:4] in message
+    await link.finish()
+
+
+@scenario()
+async def test_debug_lines_escape_and_bound_what_a_client_chose(rig: Rig, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level("DEBUG")
+    link = Link(rig.server)
+    await link.attach()
+    link.event("A210\nforged", {"A02": "1"})
+    link.event("A210", {"A02": "1", "A99": "\u202e" * 5000})
+    await sync(link)
+    assert dev_of(rig).state.power is True  # the odd report was still applied
+    await link.finish()
+    stranger = Link(rig.server, cn="someone\nforged" + "x" * 500)
+    await stranger.finish()
+    messages = one_line_each(caplog, 600)
+    assert sum("event" in m for m in messages) == 2
+    assert any("Accepted mTLS connection" in m and "someone" in m for m in messages)
+
+
 @scenario()
 async def test_subscribe_with_only_rejected_topics_binds_nothing(rig: Rig) -> None:
     link = Link(rig.server)
