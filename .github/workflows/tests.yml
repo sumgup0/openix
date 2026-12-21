@@ -1,0 +1,73 @@
+name: Tests
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  pytest:
+    name: pytest (both suites, combined coverage)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout the repository
+        uses: actions/checkout@v7
+
+      # 3.14 is required: pytest-homeassistant needs >= 3.14.2, and an older
+      # interpreter resolves to a 0.1.x placeholder without an error.
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      # Two environments on purpose: tests/ stubs Home Assistant and fails when the
+      # real package is installed next to it (AGENTS.md).
+      - name: Fast suite (Home Assistant stubbed)
+        run: |
+          python3 -m venv .venv-fast
+          .venv-fast/bin/python -m pip install pytest pytest-cov aiohttp cryptography
+          COVERAGE_FILE=.coverage.fast .venv-fast/bin/python -m pytest -q tests \
+            --cov=custom_components/openix --cov-report=
+
+      - name: Home Assistant suite
+        run: |
+          python3 -m venv .venv-ha
+          .venv-ha/bin/python -m pip install -r requirements_test.txt
+          COVERAGE_FILE=.coverage.ha .venv-ha/bin/python -m pytest -q tests_ha \
+            --cov=custom_components/openix --cov-report=
+
+      # The 95 % floor is the quality bar stated in AGENTS.md
+      # (measured 2026-12-21: 96 %).
+      - name: Combined coverage
+        run: |
+          .venv-ha/bin/python -m coverage combine .coverage.fast .coverage.ha
+          .venv-ha/bin/python -m coverage report --show-missing --fail-under=95
+
+  node:
+    name: Relay worker, card and helper checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout the repository
+        uses: actions/checkout@v7
+
+      # The worker tests call python3 to compare results with relay/server.py,
+      # which imports cryptography.
+      - name: Install the Python relay's dependencies
+        run: python3 -m pip install -r relay/requirements.txt
+
+      - name: Relay worker tests
+        run: node relay/worker/test_worker.mjs
+
+      - name: Syntax checks
+        run: |
+          node --check custom_components/openix/www/openix-card.js
+          node --check tools/lan/broker.mjs
+
+      - name: SoftAP helper self-test
+        run: python3 tools/softap_provision.py --self-test
