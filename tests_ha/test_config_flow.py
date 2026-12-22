@@ -716,6 +716,30 @@ async def test_reconfigure_with_nothing_changed_renews_the_certificate_in_place(
     await _unload(hass, entry)
 
 
+async def test_reconfigure_in_place_also_gives_an_open_pairing_window_the_new_certificate(
+    hass: HomeAssistant, installation, authority
+) -> None:
+    entry, hub = installation
+    authority.relay_host = "localhost"
+    await hub.async_start_pairing()
+    reloads: list[int] = []
+    original = hub.auth_server.async_reload_tls
+
+    async def _spy() -> None:
+        reloads.append(1)
+        await original()
+
+    with patch.object(hub.auth_server, "async_reload_tls", _spy):
+        result = await _reconfigure(hass, entry, CERT_MODE_RELAY, hub.mqtt_port)
+        result = await _configure(hass, result, {CONF_RELAY_URL: DEFAULT_RELAY_URL})
+        await hass.async_block_till_done()
+
+    assert result["reason"] == "reconfigure_successful"
+    assert reloads == [1]  # or the window would keep serving the replaced key and certificate
+    assert hub.pairing_active  # and it stays open
+    await _unload(hass, entry)
+
+
 async def test_reconfigure_to_aws_acme_cleans_the_hostname_and_restarts(
     hass: HomeAssistant, installation, authority
 ) -> None:

@@ -338,8 +338,10 @@ class OpenixHub:
         self.mqtt_port = mqtt_port
         self.auth_port = auth_port
 
+        # atomic_writes: fsync before the rename, so a power cut cannot lose a new broker key
+        # whose certificate the purifiers already trust (helpers/storage.py, util/file.py)
         self.cert_store = OpenixCertStore(
-            Store(hass, STORAGE_VERSION, STORAGE_KEY, private=True)
+            Store(hass, STORAGE_VERSION, STORAGE_KEY, private=True, atomic_writes=True)
         )
         self._state_store: Store[dict[str, Any]] = Store(
             hass, STATE_STORAGE_VERSION, STATE_STORAGE_KEY
@@ -678,6 +680,9 @@ class OpenixHub:
         if self._tls_reload_pending:
             # Stays pending across retries, so a failed reload is attempted again
             await self.mqtt_server.async_reload_tls()
+            # An open pairing window must not keep handing out the replaced key and certificate
+            if self.auth_server.is_running:
+                await self.auth_server.async_reload_tls()
             self._tls_reload_pending = False
             _LOGGER.info("Openix broker certificate renewed and loaded cleanly")
         self._update_issues()

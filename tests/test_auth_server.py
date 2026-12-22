@@ -235,3 +235,43 @@ def test_oversized_header_block_does_not_take_the_server_down() -> None:
             assert body["headers"]["resultCode"] == "S100"
 
     asyncio.run(run())
+
+
+def _replace_server_cert(certs: OpenixCertStore) -> str:
+    """What a renewal does: a new state with a new key and certificate, the old one untouched."""
+    previous = certs._data
+    certs._data = dict(previous)
+    return _seed_server_cert(certs)
+
+
+def test_reloaded_tls_serves_the_new_certificate_while_the_window_and_its_tokens_stay() -> None:
+    async def run() -> None:
+        async with _running_server() as (srv, certs, port, old_pem):
+            mac = "AABBCC112233"
+            token = _json_body(await _raw_get(port, f"/auth/register/token/{mac}", old_pem))["body"]["token"]
+            listener = srv._server
+            new_pem = _replace_server_cert(certs)
+            await srv.async_reload_tls()
+
+            assert srv._server is listener  # not restarted: the window stays open as it was
+            try:
+                await _raw_get(port, f"/auth/register/token/{mac}", old_pem)
+            except ssl.SSLCertVerificationError:
+                pass
+            else:
+                raise AssertionError("a new connection was still served the replaced certificate")
+            body = _json_body(await _raw_get(port, f"/auth/register/auth/{mac}/{token}", new_pem))
+            assert body["headers"]["resultCode"] == "S100"  # the token from before the reload works
+
+    asyncio.run(run())
+
+
+def test_reloading_tls_while_the_pairing_server_is_stopped_does_nothing() -> None:
+    async def run() -> None:
+        certs = OpenixCertStore(_MemoryStore())
+        await certs.async_load()  # no broker certificate: building a context would raise
+        srv = OpenixAuthServer(certs, bind_host="127.0.0.1", port=0)
+        await srv.async_reload_tls()
+        assert not srv.is_running
+
+    asyncio.run(run())

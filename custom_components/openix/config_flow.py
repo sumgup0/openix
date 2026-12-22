@@ -177,7 +177,10 @@ async def _get_cert_store(hass: HomeAssistant, entry: ConfigEntry | None = None)
     hub = _entry_hub(entry)
     if hub is not None:
         return hub.cert_store
-    store = OpenixCertStore(Store(hass, STORAGE_VERSION, STORAGE_KEY, private=True))
+    # atomic_writes as in hub.py: fsync before the rename, the file holds the broker key
+    store = OpenixCertStore(
+        Store(hass, STORAGE_VERSION, STORAGE_KEY, private=True, atomic_writes=True)
+    )
     await store.async_load()
     return store
 
@@ -645,6 +648,9 @@ class OpenixConfigFlow(ConfigFlow, domain=DOMAIN):
         hub = _entry_hub(entry)
         if not changed and hub is not None:
             await hub.mqtt_server.async_reload_tls()
+            # As after a renewal: an open pairing window must not keep the replaced certificate
+            if hub.auth_server.is_running:
+                await hub.auth_server.async_reload_tls()
         return self.async_abort(reason="reconfigure_successful")
 
     async def async_step_reconfigure_relay(
