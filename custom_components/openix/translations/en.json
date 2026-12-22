@@ -394,6 +394,9 @@
     "unsupported_brightness": {
       "message": "This display brightness is not supported. Choose off, low, medium or high."
     },
+    "unsupported_speed": {
+      "message": "This fan speed is not supported. Choose low, medium, high, turbo or sleep."
+    },
     "not_an_openix_purifier": {
       "message": "{entity_id} is not an Openix purifier."
     },

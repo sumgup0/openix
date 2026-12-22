@@ -17,6 +17,7 @@ import test_provisioning
 from test_auth_edges import MAC, exchange, get, make_server
 from test_provisioning import (
     _HELPERS,
+    _WINDOWS_SHELLS,
     AUTH,
     BROKER,
     HOME_BSSID,
@@ -27,6 +28,8 @@ from test_provisioning import (
     _page_request,
     _run_py,
     _run_ps1,
+    _run_windows_command,
+    _windows_temp_files,
 )
 
 from openix import auth_server
@@ -192,8 +195,19 @@ def test_a_window_without_a_key_does_not_serve_an_address_with_one() -> None:
 def test_the_commands_of_the_wizard_carry_the_key_and_the_plain_ones_do_not() -> None:
     mac, win = pair_commands("http://ha.local:8123", KEY)
     assert mac.endswith(f'python3 -I "$f" --window-key {KEY})')
-    assert win.endswith(f"-File $f -WindowKey {KEY}")
+    assert f"-File $f -WindowKey {KEY} }} finally {{" in win  # an argument of the helper, inside the try
     assert "window" not in "".join(pair_commands("http://ha.local:8123")).lower()
+
+
+@pytest.mark.parametrize("shell", _WINDOWS_SHELLS)
+def test_the_windows_command_passes_the_key_to_the_downloaded_helper_and_still_cleans_up(
+    tmp_path: Path, shell: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(test_provisioning, "pair_commands", functools.partial(pair_commands, window_key=KEY))
+    helper = "param([string]$WindowKey = 'none'); Write-Output $WindowKey; exit 3"
+    res, tmp_dir = _run_windows_command(tmp_path, shell, helper, after='; "$? $LASTEXITCODE"')
+    assert res.stdout.splitlines() == [KEY, "False 3"], res.stdout + res.stderr
+    assert _windows_temp_files(tmp_dir) == ["openix_pair.ps1"]  # only the one that was there before
 
 
 @pytest.fixture
