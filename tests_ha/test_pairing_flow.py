@@ -12,6 +12,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import area_registry as ar, device_registry as dr
+from homeassistant.helpers.translation import async_get_translations
 
 from custom_components.openix.const import DOMAIN
 from custom_components.openix.hub import OpenixHub
@@ -263,6 +264,9 @@ async def test_re_pair_wizard_picks_a_purifier_and_keeps_its_name(
     assert result["type"] is FlowResultType.SHOW_PROGRESS
     assert result["progress_action"] == "wait_for_purifier_again"
     assert "/openix/pair.py" in result["description_placeholders"]["mac_cmd"]
+    assert result["description_placeholders"]["name"] == "Bedroom purifier (5566)"
+    texts = await async_get_translations(hass, "en", "options", {DOMAIN})
+    assert "**{name}**" in texts[f"component.{DOMAIN}.options.progress.wait_for_purifier_again"]
 
     await new_unit.drop()
     await _pair(new_unit, hub)

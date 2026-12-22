@@ -895,7 +895,10 @@ class OpenixOptionsFlow(OptionsFlow):
                 step_id="wait_pair_again",
                 progress_action="wait_for_purifier_again",
                 progress_task=self._wait_task,
-                description_placeholders=self._progress_placeholders(),
+                description_placeholders={
+                    **self._progress_placeholders(),
+                    "name": self._purifier_label(self._pair_again_id or ""),
+                },
             )
         return self._waiting_done("pair_again_done")
 

@@ -790,7 +790,10 @@ def test_wizard_progress_and_menus_have_translations_and_real_steps() -> None:
         text = options["progress"][action]
         # The placeholders the wizard supplies must be the only ones the text uses.
         used = set(re.findall(r"\{(\w+)\}", text))
-        assert used <= {"pair_url", "mac_cmd", "win_cmd"}, used
+        supplied = {"pair_url", "mac_cmd", "win_cmd"}
+        if action == "wait_for_purifier_again":
+            supplied.add("name")  # the one the user chose
+        assert used <= supplied, used
     assert {"init", "pair_next", "pairing_timed_out"} <= set(menus)
     for step, opts in menus.items():
         translated = options["step"][step]["menu_options"]
