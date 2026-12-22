@@ -232,7 +232,8 @@ class IssuedCertificate:
 # AWS documents 0.2 FinalizeOrder requests per second (limits page read 2026-12-22), so two orders
 # within seconds of each other can collide on a shared relay. Such a finalize is retried on the same
 # order at most twice, and only while the wait ends within FINALIZE_RETRY_WINDOW_S of the first
-# answer: that leaves at least 9 s of the shortest polling deadline (the Worker's 25 s) for signing.
+# answer: the last retry then starts with at least 9 s of the shortest polling deadline (the Worker's
+# 25 s) left, which has to cover both its own answer and signing.
 # Keep in step with custom_components/openix/acme.py and relay/worker/src/index.js.
 FINALIZE_MAX_RETRIES = 2
 FINALIZE_RETRY_WINDOW_S = 16.0

@@ -654,6 +654,7 @@ await withFetch(
   const slow = (clock) => ({ onRefuse: () => (clock.offset += 9000) });
   for (const [refusal, attempts] of [
     [() => ({}), 3],
+    [() => ({ headers: { "Retry-After": "1" } }), 3], // the window has room for more: the cap decides
     [() => ({ headers: { "Retry-After": "10" } }), 2],
     [slow, 2],
   ]) {

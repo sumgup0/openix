@@ -28,7 +28,8 @@ const ACME_POLL_TIMEOUT_MS = 25000;
 // AWS documents 0.2 FinalizeOrder requests per second (limits page read 2026-12-22), so two orders
 // within seconds of each other can collide on a shared relay. Such a finalize is retried on the same
 // order at most twice, and only while the wait ends within FINALIZE_RETRY_WINDOW_MS of the first
-// answer: that leaves at least 9 s of the ACME_POLL_TIMEOUT_MS deadline for signing.
+// answer: the last retry then starts with at least 9 s of the ACME_POLL_TIMEOUT_MS deadline left,
+// which has to cover both its own answer and signing.
 // Keep in step with relay/acme_client.py and custom_components/openix/acme.py.
 const FINALIZE_MAX_RETRIES = 2;
 const FINALIZE_RETRY_WINDOW_MS = 16000;

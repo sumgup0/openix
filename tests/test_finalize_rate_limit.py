@@ -157,6 +157,19 @@ def test_persistent_rate_limit_gives_up_after_two_retries_with_the_usual_error(
     assert len(clock.sleeps) == 2
 
 
+def test_retries_stop_at_two_even_when_short_waits_leave_room_for_more(
+    pki: TestPKI, clock: VirtualClock, issue: Issue
+) -> None:
+    fake = FakeAcmeServer(pki)
+    refuse_finalize(fake, 99, headers={"Retry-After": "1"})
+
+    with pytest.raises((CertProvisionError, AcmeError), match=r"finalize failed \(429\)"):
+        run_issue(issue, fake)
+    assert calls(fake, "finalize") == 3
+    assert len(clock.sleeps) == 2
+    assert all(1.0 < delay <= 3.0 for delay in clock.sleeps)
+
+
 @pytest.mark.parametrize("name", ["Retry-After", "retry-after"])
 def test_sane_retry_after_is_honoured(pki: TestPKI, clock: VirtualClock, issue: Issue, name: str) -> None:
     fake = FakeAcmeServer(pki)
