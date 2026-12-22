@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-import functools
 import json
 import logging
 import re
@@ -128,6 +127,8 @@ class OpenixAuthServer:
         # builds its device id from the token, so a known one has to get its old token again.
         self._token_for = token_for
         self._server: asyncio.AbstractServer | None = None
+        # Read for every new connection, so a renewal can swap it without closing the window
+        self._ssl_ctx: ssl.SSLContext | None = None
         self._tokens: dict[str, tuple[str, float]] = {}  # mac_upper -> (token, expires_at)
         self._active_writers: set[asyncio.StreamWriter] = set()
         self._tasks: set[asyncio.Task[None]] = set()
@@ -153,16 +154,17 @@ class OpenixAuthServer:
         async with self._lifecycle_lock:
             if self._server is not None:
                 return
-            ssl_ctx = await self._certs.async_build_ssl_context(require_client_cert=False)
+            self._ssl_ctx = await self._certs.async_build_ssl_context(require_client_cert=False)
             try:
                 # Plain TCP here on purpose: `TlsGate` starts TLS on every connection it lets in
                 self._server = await asyncio.start_server(
-                    functools.partial(self._client_connected, ssl_ctx),
+                    self._client_connected,
                     host=self.bind_host,
                     port=self.port,
                     reuse_address=True,
                 )
             except OSError as err:
+                self._ssl_ctx = None
                 self._emit(
                     "error",
                     f"Cannot bind local pairing endpoint on port {self.port}: {err}. "
@@ -185,6 +187,7 @@ class OpenixAuthServer:
                 return
             server = self._server
             self._server = None
+            self._ssl_ctx = None  # holds the broker key: keep it only while the window is open
             server.close()
             if hasattr(server, "close_clients"):
                 server.close_clients()
@@ -205,12 +208,31 @@ class OpenixAuthServer:
                 pass
             self._emit("info", "Local pairing server closed.", None)
 
+    async def async_reload_tls(self) -> None:
+        """Serve the stored certificate to new connections; a no-op while the server is stopped.
+
+        The new context is built before anything changes, so a failure leaves the old one in
+        use and the caller can try again. Neither the listener nor the pending tokens are
+        touched: a renewal must not close a pairing window or break a pairing in progress.
+        Connections already in their handshake keep the context they started with.
+        """
+        async with self._lifecycle_lock:
+            if self._server is None:
+                return
+            ssl_ctx = await self._certs.async_build_ssl_context(require_client_cert=False)
+            self._ssl_ctx = ssl_ctx
+
     def _client_connected(
         self,
-        ssl_ctx: ssl.SSLContext,
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
     ) -> None:
+        # Synchronous on purpose: `TlsGate.accept` must run in this callback (see AGENTS.md)
+        ssl_ctx = self._ssl_ctx
+        if ssl_ctx is None:
+            # Only reachable while the listener is being torn down
+            writer.close()
+            return
         task = self._gate.accept(
             reader,
             writer,
