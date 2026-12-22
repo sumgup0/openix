@@ -759,7 +759,13 @@ class OpenixHub:
             )
         if known is not None and known == self._pair_again_id:
             return None
-        return Refusal("other_purifier", "this window is open for pairing another purifier again")
+        # Only a purifier Openix knows is told by MAC: a made-up one could carry the tail of the
+        # purifier being paired again and stop its helper (see `Refusal.report_mac`)
+        return Refusal(
+            "other_purifier",
+            "this window is open for pairing another purifier again",
+            report_mac=known is not None,
+        )
 
     def _id_in_use(self, mac: str) -> str | None:
         """The device id the purifier with this MAC goes by, or None when there is none.

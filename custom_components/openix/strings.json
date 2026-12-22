@@ -240,6 +240,14 @@
           "pair_finish": "Close"
         }
       },
+      "paired_purifier_cannot_pair_again": {
+        "title": "This purifier is already paired",
+        "description": "A purifier you already have asked for a new pairing: **{purifiers}**. It was refused, because Pair a New is only for purifiers Home Assistant does not know yet.\n\nIf you just ran the helper for it: this purifier cannot be paired again, because Openix has no MAC address for it or cannot give it the same id again. Delete it and pair it as a new purifier.\n\nIf you did not, ignore this: nothing was given out, and you can go on waiting for a new purifier.",
+        "menu_options": {
+          "pair_purifier": "Wait for a new purifier",
+          "pair_finish": "Close"
+        }
+      },
       "pairing_timed_out": {
         "title": "No purifier connected",
         "description": "The pairing window closed before the purifier connected. A purifier that was paired before stays paired.",
