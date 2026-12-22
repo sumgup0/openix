@@ -9,11 +9,14 @@ import asyncio
 import functools
 import json
 import logging
-from pathlib import Path
 import re
+from pathlib import Path
 
 import pytest
 import test_provisioning
+from openix import auth_server
+from openix.auth_server import WINDOW_KEY_LEN, new_window_key
+from openix.provisioning import OpenixPairPageView, pair_commands, render_pair_ps1, render_pair_script
 from test_auth_edges import MAC, exchange, get, make_server
 from test_provisioning import (
     _HELPERS,
@@ -21,20 +24,16 @@ from test_provisioning import (
     AUTH,
     BROKER,
     HOME_BSSID,
-    MAC as MAC_COLONS,
     PORT,
     FakePurifier,
     _fake_hub,
     _page_request,
-    _run_py,
     _run_ps1,
+    _run_py,
     _run_windows_command,
     _windows_temp_files,
 )
-
-from openix import auth_server
-from openix.auth_server import WINDOW_KEY_LEN, new_window_key
-from openix.provisioning import OpenixPairPageView, pair_commands, render_pair_ps1, render_pair_script
+from test_provisioning import MAC as MAC_COLONS
 
 KEY = "Ab3dEf6hIj9kLm2n"
 OLD_KEY = "Zz9yXx8wVv7uTt6s"

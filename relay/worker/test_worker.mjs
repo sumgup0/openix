@@ -691,6 +691,57 @@ await withFetch(
     assert.ok(total <= 25000 + 1500, `waited ${total} ms in all`);
   }
 
+  // A retried finalize so slow that the deadline has passed by its answer still gets one poll, and
+  // an order that is valid by then succeeds instead of timing out unseen
+  {
+    const log = [];
+    const limited = refusing(log, 1);
+    let clock;
+    const stub = async (url, init) => {
+      if (url.endsWith("/order/1")) {
+        log.push(`POST ${url}`);
+        return new Response(JSON.stringify({ status: "valid", certificate: "https://acme.example/cert" }), {
+          headers: { "Replay-Nonce": "n" },
+        });
+      }
+      const resp = await limited(url, init);
+      if (!url.endsWith("/fin") || !resp.ok) return resp;
+      clock.offset += 25000; // the accepted retry answers only after the 25 s deadline
+      return new Response('{"status":"processing"}', { headers: { "Replay-Nonce": "n" } });
+    };
+    await withVirtualClock(async (c) => {
+      clock = c;
+      assert.equal((await issue(stub)).hostname, fixtures.expected_host);
+    });
+    assert.equal(count(log, "fin"), 2);
+    assert.equal(count(log, "order/1"), 1, "the order was polled once after the deadline had passed");
+  }
+
+  // The 16 s retry window is exact: with the jitter fixed, a second wait ending just inside it is
+  // taken and one ending just outside it is not
+  {
+    const realRandom = Math.random;
+    Math.random = () => 0.5; // every wait is 5000 + 500 + 750 = 6250 ms
+    try {
+      for (const [slowAnswerMs, taken] of [[3300, true], [3700, false]]) {
+        // The second wait would end at 6250 + slowAnswerMs + 6250 ms after the first answer:
+        // 15800 ms (inside) or 16200 ms (outside).
+        const log = [];
+        let refusals = 0;
+        const waits = await withVirtualClock(async (clock) => {
+          const slowSecond = { onRefuse: () => ++refusals === 2 && (clock.offset += slowAnswerMs) };
+          const result = issue(refusing(log, 2, slowSecond));
+          if (taken) assert.equal((await result).hostname, fixtures.expected_host);
+          else await assert.rejects(result, /ACME finalize failed \(429\)/);
+        });
+        assert.equal(count(log, "fin"), taken ? 3 : 2, `second wait ending ${12500 + slowAnswerMs} ms in`);
+        assert.deepEqual(waits, taken ? [6250, 6250] : [6250]);
+      }
+    } finally {
+      Math.random = realRandom;
+    }
+  }
+
   // A retried request still spends one unit of each allowance
   {
     const log = [];

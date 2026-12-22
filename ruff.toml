@@ -1,11 +1,24 @@
-# Lint only. The tree has not been reformatted, so `ruff format` is not a gate
-# until the existing findings are triaged.
-target-version = "py314"
+# Lint only. The tree has not been reformatted, so `ruff format` is not a gate yet.
+
+# The integration itself needs Python 3.14, but relay/Dockerfile runs 3.12. From py314 on,
+# `ruff format` also writes `except A, B:`, which older versions reject as a syntax error.
+target-version = "py312"
 line-length = 120
 
 [lint]
-select = ["B", "C4", "E", "F", "I", "RUF", "S", "SIM", "UP"]
+select = ["B", "BLE", "C4", "E", "F", "I", "RUF", "S", "SIM", "UP"]
+ignore = [
+    "S104", # listening on all interfaces is intended: purifiers connect over the LAN
+    "S603", # flags every subprocess call; the ones here run fixed commands
+    "S607", # openssl and node are meant to be found on PATH
+]
 
 [lint.per-file-ignores]
-"tests/**" = ["S101", "E402"]
-"tests_ha/**" = ["S101", "E402"]
+# The embedded pair.py, pair.ps1 and page templates have long lines, and one reads like SQL to S608.
+"custom_components/openix/provisioning.py" = ["E501", "S608"]
+# S102 and S305: the tests run the generated helper, and the purifier's protocol is AES-ECB.
+"tests/**" = ["S101", "E402", "S102", "S305"]
+# S105: a made-up secret that the diagnostics test looks for.
+"tests_ha/**" = ["S101", "E402", "S105"]
+# Command line helpers: the self-test uses assert, and the lab servers log or drop any client error.
+"tools/**" = ["S101", "S110", "S606", "BLE001"]

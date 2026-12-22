@@ -617,12 +617,17 @@ export async function issueViaAcme(env, hostname, csrDer, rawFetch = fetch) {
     order = JSON.parse(fin.text);
   }
 
+  // The order is polled at least once: slow finalize retries can use up the deadline although AWS
+  // accepted the order, and only a poll can tell whether it has been signed by then. The deadline
+  // itself is not extended. Keep in step with relay/acme_client.py and custom_components/openix/acme.py.
+  let polled = false;
   while (order.status === "pending" || order.status === "processing" || order.status === "ready") {
-    if (Date.now() > deadline) throw new Error("Timed out waiting for AWS ACM to sign certificate");
+    if (polled && Date.now() > deadline) throw new Error("Timed out waiting for AWS ACM to sign certificate");
     await new Promise((r) => setTimeout(r, 1500));
     const poll = await acmePost(orderUrl, "");
     if (poll.status !== 200) throw new Error(`ACME poll failed (${poll.status})`);
     order = JSON.parse(poll.text);
+    polled = true;
   }
 
   if (order.status !== "valid" || !order.certificate) {

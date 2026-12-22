@@ -85,8 +85,19 @@ _COMMAND_ERROR_KEYS = {
 # every purifier's saved state on a downgrade.
 _RECORD_VERSION = 2
 
+# Contested MACs kept for the "second address" repair issue. Requests come from anywhere on the
+# network, so the oldest are dropped beyond this.
+MAX_CONTESTED_MACS = 16
+
+# MACs that get a certificate in one window for new purifiers. Any device on the network can ask
+# for any MAC, and each one served costs an RSA key generation and a record in the ledger
+# (`_claims`, `_issued`) that stays until the next window. A household pairs a handful.
+MAX_MACS_PER_WINDOW = 32
+
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9]{10}")
+# The MAC at the start of a device id shaped like the ones purifiers build (`_token_in_id`)
+_ID_MAC_RE = re.compile(r"([0-9A-Fa-f]{12})_")
 
 
 def _utc_now() -> str:
@@ -739,6 +750,9 @@ class OpenixHub:
             # Either address may be the real purifier, and only the user can find out
             self._contested_now.add(mac)
             self._contested[mac] = None
+            while len(self._contested) > MAX_CONTESTED_MACS:
+                # Any device can name any MAC; the issue lists only a few of them anyway
+                del self._contested[next(iter(self._contested))]
             async_update_second_address_issue(self.hass, self._contested)
             return Refusal("second_address", f"{holder} already asked for the same purifier")
 
@@ -747,6 +761,11 @@ class OpenixHub:
             return Refusal("already_paired", "it was already paired while this window was open")
         if self._pair_again_id is None:
             if known is None:
+                if holder is None and self._ledger.claimed_count() >= MAX_MACS_PER_WINDOW:
+                    return Refusal(
+                        "window_full",
+                        "too many purifiers got a certificate in this window; open a new one",
+                    )
                 return None
             self.refused_known[known] = peer_ip
             self._pairing_changed.set()
@@ -830,9 +849,11 @@ class OpenixHub:
             self._pairing_window = object()
             self._pairing_events.clear()
             self._newly_paired_ids.clear()
-            self._ledger.start_window()
+            if self._ledger.start_window(pair_again_id):
+                self._save_states_now()  # expired offers went
             self.refused_known.clear()
             self._contested_now.clear()
+            self._drop_contested_strangers()
             self._pairing_known_ids = set(self.devices)
             self.auth_server.window_key = new_window_key() if needs_key else None
             if not needs_key:
@@ -945,11 +966,24 @@ class OpenixHub:
         """Why the broker must not accept this certificate, or None. Changes nothing."""
         mac = _normalize_mac(mac)
         if device_id in self.devices:
+            if self._ledger.pin(device_id) is None and any(
+                self._ledger.pin(other) is not None
+                for other, dev in self.devices.items()
+                if other != device_id and _normalize_mac(dev.mac_hint) == mac
+            ):
+                # Paired twice with an older version: only the id in use got a pin. Adopting a
+                # certificate for the other one would let any old copy in under that id.
+                return "another id of this purifier has a certificate on record"
             if self._ledger.accepts(device_id, mac, fingerprint):
                 return None
             return "not the certificate recorded for this purifier"
         if any(_normalize_mac(dev.mac_hint) == mac for dev in self.devices.values()):
             return "its MAC address belongs to a purifier with another id"
+        named = _ID_MAC_RE.match(device_id)
+        if named is not None and named.group(1).upper() != mac:
+            # A purifier builds its id from its own MAC (see `_token_in_id`), so an id naming
+            # another one was made up, perhaps to occupy that purifier's id before it is paired
+            return "its id names another MAC address than its certificate"
         if not self._ledger.issued_now(mac, fingerprint):
             return "unknown purifier with a certificate from an earlier pairing window"
         return None
@@ -1138,6 +1172,20 @@ class OpenixHub:
         self._contested_now.discard(mac)
         if mac in self._contested:
             del self._contested[mac]
+            async_update_second_address_issue(self.hass, self._contested)
+
+    def _drop_contested_strangers(self) -> None:
+        """Forget contested MACs that no known purifier has.
+
+        Nothing else would clear them: only pairing or removing a purifier with that MAC does,
+        and a MAC that was made up never gets one. A real one that is still unpaired is
+        contested again if two addresses ask for it in the new window.
+        """
+        known = {_normalize_mac(dev.mac_hint) for dev in self.devices.values()}
+        strangers = [mac for mac in self._contested if mac not in known]
+        for mac in strangers:
+            del self._contested[mac]
+        if strangers:
             async_update_second_address_issue(self.hass, self._contested)
 
     def _on_pairing_device_connected(self, dev: OpenixDevice) -> None:

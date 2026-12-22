@@ -341,6 +341,12 @@ BROKER_LIMITS = ListenerLimits(
 # A flood of refused connections must not become a flood of log lines
 REFUSAL_LOG_INTERVAL_S = 60.0
 
+# A session must bind a purifier this soon after its CONNACK, or it is closed. Any holder of a
+# device certificate gets this far, and PINGREQs alone would keep it open, holding a slot of
+# `BROKER_LIMITS` without ever being checked. A real purifier subscribes about 0.1 s after
+# connecting, so this leaves ample room for a slow network.
+UNBOUND_SESSION_TIMEOUT_S = 30.0
+
 
 @dataclass(eq=False)
 class _Slot:
@@ -706,16 +712,32 @@ class OpenixMqttServer:
                 idle_timeout = min(MAX_CLIENT_IDLE_TIMEOUT_S, max(90.0, keepalive * 2.5))
             writer.write(build_mqtt_connack(0))
             await writer.drain()
+            bind_deadline = asyncio.get_running_loop().time() + UNBOUND_SESSION_TIMEOUT_S
 
             while True:
-                pkt = await read_mqtt_packet(reader, timeout_s=idle_timeout)
+                try:
+                    async with asyncio.timeout_at(bind_deadline if bound_device is None else None):
+                        pkt = await read_mqtt_packet(reader, timeout_s=idle_timeout)
+                except TimeoutError:
+                    if bound_device is not None or asyncio.get_running_loop().time() < bind_deadline:
+                        raise  # the ordinary idle timeout
+                    reason = "no purifier bound in time"
+                    # Debug only: whoever does this can repeat it at will
+                    _LOGGER.debug(
+                        "Closing %s: no purifier bound within %.0f s of connecting",
+                        peer_ip,
+                        UNBOUND_SESSION_TIMEOUT_S,
+                    )
+                    break
                 if pkt is None:
                     break
-                if (
-                    bound_device is not None
-                    and self.devices.get(bound_device.device_id) is not bound_device
+                if bound_device is not None and (
+                    self.devices.get(bound_device.device_id) is not bound_device
+                    or bound_device.writer is not writer
                 ):
-                    # Removed meanwhile: packets that were already received must not be applied
+                    # Removed meanwhile, or superseded by a newer session of the purifier (whose
+                    # close of this socket takes a while): packets already received must not be
+                    # applied over what the newer session reports
                     break
                 pkt_type, flags, body = pkt
 
@@ -888,6 +910,13 @@ class OpenixMqttServer:
         # signature. Never at the expense of a live session: that one may be the real purifier.
         if dev.connected:
             return "purifier is connected and has no stored MAC to compare against"
+        # Nor for a MAC that already belongs to another purifier: that one (the same unit under
+        # another id, or a different unit) is what this certificate was issued for.
+        if any(
+            other is not dev and _bare_mac(other.mac_hint) == _bare_mac(mac_hint)
+            for other in self.devices.values()
+        ):
+            return "client certificate belongs to another purifier"
         return None
 
     def _refuse(
