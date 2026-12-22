@@ -1083,6 +1083,8 @@ def test_the_helper_says_at_once_that_a_known_purifier_needs_the_re_pair_choice(
     out = _helper_output(kind, tmp_path, ha, "60")
     assert time.monotonic() - started < 40
     assert said in out and "Re-pair a Purifier" in out
+    # Refused by a window for another purifier, this one may also be new
+    assert ("Pair a New Purifier" in out) == (stage == "other_purifier")
     assert "Check:" not in out and "[DONE]" not in out
 
 

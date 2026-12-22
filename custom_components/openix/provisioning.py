@@ -619,9 +619,11 @@ def finish_pairing(args, baseline, mac, seen):
                 if refusal in ("already_paired", "other_purifier"):
                     if refusal == "already_paired":
                         print("\\n[NOTE] This purifier is already paired, so Home Assistant did not pair it as a new one.")
+                        print("       In Home Assistant, open Configure -> Re-pair a Purifier and choose this one.")
                     else:
                         print("\\n[NOTE] The pairing window in Home Assistant is open for a different purifier.")
-                    print("       In Home Assistant, open Configure -> Re-pair a Purifier and choose this one.")
+                        print("       In Home Assistant, open Configure -> Pair a New Purifier if this one is new, or")
+                        print("       Re-pair a Purifier if it is already there.")
                     print("       If it does not connect within a minute after that, run this helper again.\\n")
                     return
                 if status.get("active") is False:
@@ -1129,10 +1131,12 @@ function Finish-Pairing([int]$baseline, [string]$mac, [string[]]$seen) {
             if ($refusal -eq 'already_paired' -or $refusal -eq 'other_purifier') {
                 if ($refusal -eq 'already_paired') {
                     Write-Host "`n[NOTE] This purifier is already paired, so Home Assistant did not pair it as a new one."
+                    Write-Host "       In Home Assistant, open Configure -> Re-pair a Purifier and choose this one."
                 } else {
                     Write-Host "`n[NOTE] The pairing window in Home Assistant is open for a different purifier."
+                    Write-Host "       In Home Assistant, open Configure -> Pair a New Purifier if this one is new, or"
+                    Write-Host "       Re-pair a Purifier if it is already there."
                 }
-                Write-Host "       In Home Assistant, open Configure -> Re-pair a Purifier and choose this one."
                 Write-Host "       If it does not connect within a minute after that, run this helper again.`n"
                 return
             }
