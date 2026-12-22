@@ -39,6 +39,7 @@ from .const import (
     DEFAULT_MQTT_PORT,
     DEFAULT_PAIRING_TIMEOUT_S,
     DOMAIN,
+    NEW_CERTIFICATE_GRACE_S,
     RECONNECT_GRACE_S,
     SIGNAL_DEVICE_FEATURES,
     SIGNAL_DEVICE_NEW,
@@ -364,6 +365,10 @@ class OpenixHub:
         self._tls_reload_pending = False
         self._stopped = False
         self._pairing_deadline: float = 0.0
+        # When the last window closed. Counts from the start too: the purifier may have been
+        # given its new certificate just before a restart.
+        self._pairing_closed_at = time.monotonic()
+        self._pairing_window = object()
         self._pairing_events: deque[dict[str, Any]] = deque(maxlen=40)
         self._pairing_known_ids: set[str] = set()
         # The one purifier the current window is for, or None when it is for new ones
@@ -399,6 +404,10 @@ class OpenixHub:
     @property
     def pairing_active(self) -> bool:
         return self.auth_server.is_running
+
+    def is_open_window(self, window: object) -> bool:
+        """Whether the window `async_start_pairing` returned is still the one that is open."""
+        return self.pairing_active and self._pairing_window is window
 
     def _new_device_allowed(self, mac: str) -> bool:
         """Whether an unknown purifier with this certificate MAC may join the broker.
@@ -724,12 +733,15 @@ class OpenixHub:
 
     async def async_start_pairing(
         self, timeout_s: int = DEFAULT_PAIRING_TIMEOUT_S, *, pair_again_id: str | None = None
-    ) -> None:
+    ) -> object:
         """Open (or extend) a temporary local HTTPS /auth window.
 
         By default it is for new purifiers. With `pair_again_id` it serves only that known
         purifier. Such a window is never extended or reused: whatever is open is closed first,
         so nothing issued or paired for one purpose counts for the other.
+
+        Returns a marker for this window (the same one when it was extended), so that whoever
+        opened it does not close a later one: see `is_open_window`.
         """
         if pair_again_id is not None and pair_again_id not in self.pair_again_ids():
             raise HomeAssistantError(
@@ -740,11 +752,14 @@ class OpenixHub:
         self._pair_again_id = pair_again_id
         if not self.pairing_active:
             # A fresh window; extending a running one keeps what was paired in it
+            self._pairing_window = object()
+            self._pairing_events.clear()
             self._newly_paired_ids.clear()
             self._ledger.start_window()
             self.refused_known.clear()
             self._contested_now.clear()
             self._pairing_known_ids = set(self.devices)
+        window = self._pairing_window
         if self._pairing_timeout_task is not None:
             self._pairing_timeout_task.cancel()
             self._pairing_timeout_task = None
@@ -758,12 +773,14 @@ class OpenixHub:
                 self._record_pairing_event(
                     "info", "Pairing window expired automatically."
                 )
+                self._pairing_closed_at = time.monotonic()
                 await self.auth_server.async_stop()
                 self._pairing_changed.set()
             except asyncio.CancelledError:
                 raise
 
         self._pairing_timeout_task = asyncio.create_task(_auto_close())
+        return window
 
     async def async_stop_pairing(self) -> None:
         """Close the temporary local HTTPS /auth listener."""
@@ -771,6 +788,8 @@ class OpenixHub:
             self._pairing_timeout_task.cancel()
             self._pairing_timeout_task = None
         self._pairing_deadline = 0.0
+        if self.pairing_active:
+            self._pairing_closed_at = time.monotonic()
         await self.auth_server.async_stop()
         self._pairing_changed.set()
 
@@ -778,11 +797,14 @@ class OpenixHub:
         """Wait for the next purifier paired in this window.
 
         Returns its device id, or None once the window has closed without one. Pass the
-        ids already handled to wait for a further purifier in the same window.
+        ids already handled to wait for a further purifier in the same window. One that is
+        deleted and paired again counts as a further one.
         """
+        seen = set(already_seen)
         while True:
+            seen.intersection_update(self._newly_paired_ids)
             for device_id in self._newly_paired_ids:
-                if device_id not in already_seen:
+                if device_id not in seen:
                     return device_id
             if not self.pairing_active:
                 return None
@@ -884,11 +906,14 @@ class OpenixHub:
             if (
                 dev.connected
                 and not self.pairing_active
+                and time.monotonic() - self._pairing_closed_at >= NEW_CERTIFICATE_GRACE_S
                 and self._ledger.drop_unused(dev.device_id, _normalize_mac(dev.mac_hint))
             ):
                 # An update while connected means the purifier just sent something. (That its
                 # socket is still open would prove nothing: it may be a dead one left behind by
-                # a purifier that has just been paired again.)
+                # a purifier that has just been paired again.) Not right after the window closed:
+                # that sender may be somebody with a copy of the old certificate, while the
+                # purifier is still on its way with the new one.
                 self._save_states_now()
             sig = self._persist_sig(dev)
             if self._saved_sigs.get(dev.device_id) != sig:
@@ -1000,6 +1025,7 @@ class OpenixHub:
         if device_id in self._newly_paired_ids:
             # Paired again in this window, it has to be announced again
             self._newly_paired_ids.remove(device_id)
+            self._pairing_changed.set()  # whoever waits has to forget it as well
         await self.mqtt_server.async_remove_device(device_id)
         self._saved_sigs.pop(device_id, None)
         self._sw_versions.pop(device_id, None)

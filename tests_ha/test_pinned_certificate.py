@@ -8,6 +8,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, issue_registry as ir
 from openix_harness import DEVICE_ID, MAC, FakePurifier, Pki, wait_for
 
+from custom_components.openix import hub as hub_module
 from custom_components.openix.const import DOMAIN, STATE_STORAGE_KEY, STATE_STORAGE_VERSION
 from custom_components.openix.hub import OpenixHub, purifier_device_entry
 
@@ -220,12 +221,13 @@ async def test_one_certificate_cannot_create_two_purifiers(
 
 
 async def test_an_unused_certificate_stops_working_once_the_purifier_is_seen_on_its_old_one(
-    hass: HomeAssistant, hub: OpenixHub, online, intruder: FakePurifier
+    hass: HomeAssistant, hub: OpenixHub, online, intruder: FakePurifier, monkeypatch
 ) -> None:
     purifier: FakePurifier = await online(A02="1")
     await hub.async_start_pairing(pair_again_id=DEVICE_ID)
     await intruder.provision(hub.auth_port)
     await hub.async_stop_pairing()
+    monkeypatch.setattr(hub_module, "NEW_CERTIFICATE_GRACE_S", 0.0)  # that time has passed
     await purifier.report(A02="0")
     await wait_for(lambda: not hub.devices[DEVICE_ID].state.power)
     await _refused(intruder)

@@ -789,7 +789,7 @@ class OpenixOptionsFlow(OptionsFlow):
         self._device_id: str | None = None
         self._last_name = ""
         self._name_retry = False
-        self._pairing_opened = False
+        self._window: object | None = None  # the pairing window this wizard opened last
         self._pair_again_id: str | None = None  # set while pairing a known purifier again
 
     def _get_hub(self) -> OpenixHub | None:
@@ -828,7 +828,7 @@ class OpenixOptionsFlow(OptionsFlow):
             self._wait_task.cancel()
             self._wait_task = None
         hub = self._get_hub()
-        if self._pairing_opened and hub is not None and hub.pairing_active:
+        if hub is not None and hub.is_open_window(self._window):
             self.hass.async_create_task(hub.async_stop_pairing())
 
     def _progress_placeholders(self) -> dict[str, str]:
@@ -938,10 +938,10 @@ class OpenixOptionsFlow(OptionsFlow):
             error_detail = ""
             try:
                 if self._pair_again_id is None:
-                    await hub.async_start_pairing()  # opens the window, or extends a running one
+                    # Opens the window, or extends a running one
+                    self._window = await hub.async_start_pairing()
                 else:
-                    await hub.async_start_pairing(pair_again_id=self._pair_again_id)
-                self._pairing_opened = True
+                    self._window = await hub.async_start_pairing(pair_again_id=self._pair_again_id)
             except OSError as err:
                 error, error_detail = "auth_port_busy", str(err)
             except Exception as err:  # noqa: BLE001
@@ -1097,9 +1097,9 @@ class OpenixOptionsFlow(OptionsFlow):
     async def async_step_pair_finish(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Close the pairing window and end the wizard."""
+        """Close the pairing window, unless another one took its place, and end the wizard."""
         hub = self._get_hub()
-        if hub is not None:
+        if hub is not None and hub.is_open_window(self._window):
             await hub.async_stop_pairing()
         return self.async_abort(reason="pairing_complete")
 

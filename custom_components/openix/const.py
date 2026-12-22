@@ -45,6 +45,10 @@ POWER_OUTAGE_BOOT_WINDOW_S = 20.0
 # A dropped purifier needs ~15 s for its RSA handshake alone; entities keep their last
 # state this long so reconnects (Wi-Fi blips, cert renewal, HA restart) never flap.
 RECONNECT_GRACE_S = 90.0
+# After a pairing window closes (or Home Assistant starts), a re-paired purifier has this long to
+# connect with its new certificate before use of the old one makes the new one invalid. Measured
+# on a C545: about 15 s from certificate to connection; the rest allows for failed attempts.
+NEW_CERTIFICATE_GRACE_S = 300.0
 SOCKET_CLOSE_TIMEOUT_S = 3.0
 BROKER_RESTART_RETRY_S = 60
 STATE_SAVE_DELAY_S = 10

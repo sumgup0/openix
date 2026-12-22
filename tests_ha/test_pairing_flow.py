@@ -14,6 +14,7 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import area_registry as ar, device_registry as dr
 from homeassistant.helpers.translation import async_get_translations
 
+from custom_components.openix import async_remove_config_entry_device
 from custom_components.openix.const import DOMAIN
 from custom_components.openix.hub import OpenixHub
 
@@ -411,3 +412,71 @@ async def test_pair_new_names_the_paired_purifier_that_asked_and_leads_to_re_pai
     result = await _advance(hass, flow_id)
     assert result["step_id"] == "pair_again_done"
     options.async_abort(flow_id)
+
+
+# --- what one pairing window leaves behind for the next --------------------------------------
+
+
+@pytest.mark.parametrize("while_waiting", [False, True])
+async def test_a_purifier_deleted_and_paired_again_in_one_wizard_run_is_announced_again(
+    hass: HomeAssistant, config_entry, hub, wizard, options, new_unit, while_waiting: bool
+) -> None:
+    async def delete() -> None:
+        device = _devices(hass, config_entry)[NEW_ID]
+        assert await async_remove_config_entry_device(hass, config_entry, device)
+        dr.async_get(hass).async_remove_device(device.id)
+        await asyncio.sleep(0.05)
+
+    flow_id, _result = await wizard()
+    await _pair(new_unit, hub)
+    await _advance(hass, flow_id)
+    await options.async_configure(flow_id, {"name": "Bedroom purifier"})
+    if not while_waiting:
+        await delete()
+    result = await _select(options, flow_id, "pair_purifier")
+    assert result["type"] is FlowResultType.SHOW_PROGRESS
+    if while_waiting:
+        await asyncio.sleep(0.05)  # the wizard is waiting for the next one by now
+        await delete()
+    await new_unit.drop()
+    await _pair(new_unit, hub)
+    async with asyncio.timeout(5):
+        result = await _advance(hass, flow_id)
+    assert result["step_id"] == "name_purifier"
+    options.async_abort(flow_id)
+
+
+@pytest.mark.parametrize("ending", ["dismissed", "finished"])
+async def test_a_wizard_leaves_a_window_alone_that_replaced_its_own(
+    hass: HomeAssistant, hub, wizard, options, new_unit, ending: str
+) -> None:
+    await _pair_new(hub, hass, new_unit)
+    flow_id, _result = await wizard()
+    fan = next(state.entity_id for state in hass.states.async_all("fan"))
+    await hass.services.async_call(DOMAIN, "start_pairing", {"entity_id": fan}, blocking=True)
+    if ending == "finished":
+        result = await _advance(hass, flow_id)
+        assert result["step_id"] == "pairing_timed_out"
+        await _select(options, flow_id, "pair_finish")
+    else:
+        options.async_abort(flow_id)
+    await hass.async_block_till_done()
+    assert hub.pairing_active
+    await hub.async_stop_pairing()
+
+
+async def test_the_pairing_page_shows_only_what_happened_in_the_window_that_is_open(
+    hass: HomeAssistant, hub, new_unit
+) -> None:
+    def stages() -> set[str | None]:
+        return {event["meta"].get("stage") for event in hub.get_pairing_snapshot()["events"]}
+
+    await _pair_new(hub, hass, new_unit)
+    await hub.async_start_pairing()
+    await new_unit._auth_get(hub.auth_port, f"/auth/register/token/{new_unit.mac}")
+    assert stages() == {None, "already_paired"}
+    await hub.async_start_pairing()  # extended: still the same window
+    assert "already_paired" in stages()
+    await hub.async_start_pairing(pair_again_id=NEW_ID)
+    assert stages() == {None}
+    await hub.async_stop_pairing()
