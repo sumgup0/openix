@@ -25,6 +25,7 @@ from homeassistant.core import Event, HomeAssistant, State  # noqa: E402
 from homeassistant.helpers import entity_registry as er  # noqa: E402
 
 from custom_components.openix import mqtt_server  # noqa: E402
+from custom_components.openix import certs as certs_module  # noqa: E402
 from custom_components.openix import hub as hub_module  # noqa: E402
 from custom_components.openix.certs import (  # noqa: E402
     STORAGE_KEY,
@@ -87,9 +88,16 @@ def _offline_certificates(hass_storage: dict, pki: Pki) -> Iterator[None]:
     async def _no_network(*_args, **_kwargs):
         raise AssertionError("Openix tried to renew its certificate over the network")
 
+    def _read_harness_storage(path: str):
+        # The harness keeps every Store in `hass_storage` and writes no files, so the check that
+        # a new broker pair reached the disk reads the same envelope from there (keyed by name)
+        envelope = copy.deepcopy(hass_storage.get(Path(path).name))
+        return envelope.get("data") if isinstance(envelope, dict) else None
+
     with (
         patch.object(OpenixCertStore, "get_status", _valid_status),
         patch.object(OpenixCertStore, "async_renew_if_needed", _no_network),
+        patch.object(certs_module, "_read_saved_data", _read_harness_storage),
     ):
         yield
 

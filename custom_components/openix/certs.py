@@ -9,7 +9,8 @@ directory (never in config entry JSON and never logged). Manages:
    - Bring-Your-Own Domain with AWS ACM Public ACME, OR
    - Bring-Your-Own Domain with manually supplied PEM certificate + key.
 4. Automatic background renewal before expiry + live SSLContext creation. Every automatic
-   issue or renewal uses a new broker key, stored together with its certificate.
+   issue or renewal uses a new broker key, stored together with its certificate. A key whose
+   attempt failed is used again by the next attempt (see `_async_new_server_key`).
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import hashlib
+import json
 import logging
 import os
 from pathlib import Path
@@ -128,6 +130,23 @@ def _generate_server_key() -> rsa.RSAPrivateKey:
     return rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
 
+# The fields that must have reached the disk before a new broker pair is used
+_PAIR_FIELDS = ("server_cert_pem", "server_key_pem")
+
+
+def _read_saved_data(path: str) -> Any:
+    """The `data` of the storage file Home Assistant's Store wrote at `path`, or None.
+
+    Blocking file read: call it in an executor. Its content is never logged.
+    """
+    try:
+        with open(path, encoding="utf-8") as saved:
+            envelope = json.load(saved)
+    except (OSError, ValueError):
+        return None
+    return envelope.get("data") if isinstance(envelope, dict) else None
+
+
 def mint_purifier_credentials(
     ca_cert_pem: str, ca_key_pem: str, mac_upper: str
 ) -> tuple[str, str]:
@@ -195,6 +214,11 @@ class OpenixCertStore:
         self._load_lock = asyncio.Lock()
         # Serialises renewals so the timer, service call and options flow never order twice.
         self._renew_lock = asyncio.Lock()
+        # The broker key of an attempt that has not been committed yet. Memory only: it is never
+        # stored, logged or shown. Kept after a failed attempt because the CA may already have
+        # finalized that order (a poll timeout, a relay 502, a cancellation): if it hands the
+        # same order back next time, only this key matches its certificate.
+        self._pending_server_key: rsa.RSAPrivateKey | None = None
 
     async def async_load(self) -> None:
         """Load persisted key material from HA storage, creating CA/identity on first run."""
@@ -221,10 +245,8 @@ class OpenixCertStore:
             self._data["identity_key_pem"] = dump_private_key_pem(id_key)
             changed = True
 
-        if not self._data.get("server_key_pem"):
-            srv_key = await asyncio.to_thread(_generate_server_key)
-            self._data["server_key_pem"] = dump_private_key_pem(srv_key)
-            changed = True
+        # No broker key here: one is only ever stored together with its certificate (see
+        # `_async_commit`), and every issue makes its own or brings one.
 
         # Only hand out freshly generated keys once they are persisted: a failed first save must
         # fail loudly (setup retries) instead of running on a CA that vanishes at the next restart.
@@ -248,10 +270,62 @@ class OpenixCertStore:
         self._data = updated
         try:
             await self.async_save()
+            await self._async_verify_saved(updated)
         except BaseException:
             if self._data is updated:
                 self._data = previous
             raise
+
+    async def _async_verify_saved(self, expected: dict[str, Any]) -> None:
+        """Raise unless the broker pair in `expected` is what the storage file now holds.
+
+        Home Assistant's `Store.async_save` catches its own write errors (`WriteError`,
+        `SerializationError`), logs them and returns normally (helpers/storage.py,
+        `_async_handle_write_data`, 2026.12.3). On a full or read-only disk the new pair would
+        then be used from memory while the disk keeps the old one, and the next restart would
+        load a key the purifiers no longer see. Reading the file back is the only way to know.
+        """
+        path = getattr(self._store, "path", None)
+        if not isinstance(path, str):
+            # Deliberately skipped: only Home Assistant's Store has a file to read back. The test
+            # fakes keep their data in memory, and their save raises when it fails.
+            return
+        saved = await asyncio.to_thread(_read_saved_data, path)
+        if not isinstance(saved, dict) or any(
+            saved.get(field) != expected.get(field) for field in _PAIR_FIELDS
+        ):
+            raise CertProvisionError(
+                "The new broker certificate could not be written to Home Assistant's storage "
+                "(is the disk full or read-only?). The previous certificate stays in use.",
+                error_code="cert_not_saved",
+            )
+
+    async def _async_new_server_key(self) -> rsa.RSAPrivateKey:
+        """The broker key for the next issue: the one of a failed attempt, or a new one.
+
+        A new key every time a certificate is actually installed: the purifiers offer no forward
+        secrecy, so one leaked key opens all traffic recorded while it was in use.
+        """
+        if self._pending_server_key is None:
+            key = await asyncio.to_thread(_generate_server_key)
+            # Another attempt may have made one meanwhile: keep a single pending key
+            if self._pending_server_key is None:
+                self._pending_server_key = key
+        return self._pending_server_key
+
+    def _end_attempt(self, server_key: rsa.RSAPrivateKey) -> None:
+        """Forget `server_key` as the pending key: committed, or refused by its CA."""
+        if self._pending_server_key is server_key:
+            self._pending_server_key = None
+
+    def _note_failed_attempt(self, server_key: rsa.RSAPrivateKey, err: BaseException) -> None:
+        """Keep the key for the next attempt, unless the CA certified a different one.
+
+        `key_mismatch` means the CA answered with a certificate for another key (an order it had
+        finalized for an earlier one): this key can never complete that order, so start over.
+        """
+        if isinstance(err, CertProvisionError) and err.error_code == "key_mismatch":
+            self._end_attempt(server_key)
 
     @property
     def broker_host(self) -> str:
@@ -293,11 +367,6 @@ class OpenixCertStore:
     def _get_identity_key(self) -> ed25519.Ed25519PrivateKey:
         key = load_private_key_pem(self._data["identity_key_pem"])
         assert isinstance(key, ed25519.Ed25519PrivateKey)
-        return key
-
-    def _get_server_key(self) -> rsa.RSAPrivateKey:
-        key = load_private_key_pem(self._data["server_key_pem"])
-        assert isinstance(key, rsa.RSAPrivateKey)
         return key
 
     def mint_device_credentials(self, mac_upper: str) -> tuple[str, str]:
@@ -362,27 +431,31 @@ class OpenixCertStore:
         """
         await self.async_load()
         access_key = self.relay_access_key if relay_access_key is None else relay_access_key
-        # A new key every time: the purifiers offer no forward secrecy, so one leaked key opens
-        # all traffic recorded while it was in use. The key in use stays until this one is saved.
-        server_key = await asyncio.to_thread(_generate_server_key)
-        result = await request_relay_certificate(
-            session,
-            relay_url,
-            self._get_identity_key(),
-            server_key,
-            access_key=access_key,
-        )
-        await self._async_commit(
-            {
-                "mode": CERT_MODE_RELAY,
-                "relay_url": relay_url.rstrip("/"),
-                "relay_access_key": access_key,
-                "broker_host": result.hostname,
-                "server_cert_pem": result.fullchain_pem,
-                "server_key_pem": dump_private_key_pem(server_key),
-                "not_after": result.not_after.isoformat(),
-            }
-        )
+        # The key in use stays until this one is saved (see `_async_new_server_key`)
+        server_key = await self._async_new_server_key()
+        try:
+            result = await request_relay_certificate(
+                session,
+                relay_url,
+                self._get_identity_key(),
+                server_key,
+                access_key=access_key,
+            )
+            await self._async_commit(
+                {
+                    "mode": CERT_MODE_RELAY,
+                    "relay_url": relay_url.rstrip("/"),
+                    "relay_access_key": access_key,
+                    "broker_host": result.hostname,
+                    "server_cert_pem": result.fullchain_pem,
+                    "server_key_pem": dump_private_key_pem(server_key),
+                    "not_after": result.not_after.isoformat(),
+                }
+            )
+        except BaseException as err:
+            self._note_failed_attempt(server_key, err)
+            raise
+        self._end_attempt(server_key)
         _LOGGER.info(
             "Provisioned Amazon Root CA 1 certificate for %s via relay (expires %s)",
             result.hostname,
@@ -433,27 +506,32 @@ class OpenixCertStore:
             self._data["acme_account_key_pem"] = dump_private_key_pem(acct_key)
             self._data["acme_account_url"] = acct_url
             await self.async_save()
-        server_key = await asyncio.to_thread(_generate_server_key)  # new each time, as for the relay
-        result = await client.issue_certificate(
-            host,
-            server_key,
-            eab_kid=eab_kid,
-            eab_hmac=eab_hmac,
-        )
+        server_key = await self._async_new_server_key()  # as for the relay
+        try:
+            result = await client.issue_certificate(
+                host,
+                server_key,
+                eab_kid=eab_kid,
+                eab_hmac=eab_hmac,
+            )
 
-        # Persist only the registered ACME account key & URL; EAB secrets are NOT stored.
-        await self._async_commit(
-            {
-                "mode": CERT_MODE_AWS_ACME,
-                "broker_host": result.hostname,
-                "acme_directory": directory,
-                "acme_account_key_pem": dump_private_key_pem(acct_key),
-                "acme_account_url": result.account_url,
-                "server_cert_pem": result.fullchain_pem,
-                "server_key_pem": dump_private_key_pem(server_key),
-                "not_after": result.not_after.isoformat(),
-            }
-        )
+            # Persist only the registered ACME account key & URL; EAB secrets are NOT stored.
+            await self._async_commit(
+                {
+                    "mode": CERT_MODE_AWS_ACME,
+                    "broker_host": result.hostname,
+                    "acme_directory": directory,
+                    "acme_account_key_pem": dump_private_key_pem(acct_key),
+                    "acme_account_url": result.account_url,
+                    "server_cert_pem": result.fullchain_pem,
+                    "server_key_pem": dump_private_key_pem(server_key),
+                    "not_after": result.not_after.isoformat(),
+                }
+            )
+        except BaseException as err:
+            self._note_failed_attempt(server_key, err)
+            raise
+        self._end_attempt(server_key)
         _LOGGER.info(
             "Provisioned Amazon Root CA 1 certificate for %s via AWS ACME (expires %s)",
             result.hostname,

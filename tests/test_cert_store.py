@@ -99,9 +99,10 @@ async def loaded(backing: MemStore | None = None) -> OpenixCertStore:
 
 
 def install(store: OpenixCertStore, pki: TestPKI, host: str = HOST, **leaf: Any) -> str:
-    """Put a certificate for the store's own server key straight into it (as after issuance)."""
-    chain = pki.issue(store._get_server_key().public_key(), host, **leaf)
+    """Put a broker key and a certificate for it straight into the store (as after issuance)."""
+    chain = pki.issue(server_key().public_key(), host, **leaf)
     store._data["broker_host"] = host
+    store._data["server_key_pem"] = key_pem(server_key())
     store._data["server_cert_pem"] = chain
     return chain
 
@@ -380,7 +381,7 @@ def test_every_minted_credential_is_unique() -> None:
 # ============================================================ store: load / persist
 
 
-def test_first_load_creates_and_persists_ca_identity_and_server_key() -> None:
+def test_first_load_creates_and_persists_ca_and_identity_but_no_broker_key() -> None:
     async def go() -> tuple[MemStore, OpenixCertStore]:
         backing = MemStore()
         return backing, await loaded(backing)
@@ -389,11 +390,12 @@ def test_first_load_creates_and_persists_ca_identity_and_server_key() -> None:
     assert backing.saves == 1
     saved = backing.data
     assert saved is not None
-    for key in ("device_ca_cert_pem", "device_ca_key_pem", "identity_key_pem", "server_key_pem"):
+    for key in ("device_ca_cert_pem", "device_ca_key_pem", "identity_key_pem"):
         assert saved[key]
+    # A broker key is only ever stored together with its certificate
+    assert "server_key_pem" not in saved and store.server_key_pem == ""
     assert store.device_ca_cert_pem == saved["device_ca_cert_pem"]
     assert isinstance(store._get_identity_key(), ed25519.Ed25519PrivateKey)
-    assert isinstance(store._get_server_key(), rsa.RSAPrivateKey)
 
 
 def test_reload_after_restart_returns_the_same_ca_and_never_regenerates(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -436,7 +438,6 @@ def test_missing_pieces_are_filled_in_without_replacing_what_exists() -> None:
         backing = MemStore()
         before = (await loaded(backing))._data.copy()
         del backing.data["identity_key_pem"]
-        del backing.data["server_key_pem"]
         backing.data["mode"] = CERT_MODE_MANUAL
         after = (await loaded(backing))._data.copy()
         return before, after
@@ -445,7 +446,7 @@ def test_missing_pieces_are_filled_in_without_replacing_what_exists() -> None:
     assert after["device_ca_cert_pem"] == before["device_ca_cert_pem"]  # the CA is never orphaned
     assert after["device_ca_key_pem"] == before["device_ca_key_pem"]
     assert after["identity_key_pem"] != before["identity_key_pem"]
-    assert after["server_key_pem"] != before["server_key_pem"]
+    assert "server_key_pem" not in after  # no broker key appears without a certificate
     assert after["mode"] == CERT_MODE_MANUAL  # unrelated settings survive
 
 
@@ -551,8 +552,8 @@ def test_manual_install_validates_stores_and_reports_status(pki: TestPKI) -> Non
     async def go() -> tuple[OpenixCertStore, MemStore, Any]:
         backing = MemStore()
         store = await loaded(backing)
-        chain = pki.issue(store._get_server_key().public_key(), HOST)
-        status = await store.async_install_manual_cert(f"  {HOST.upper()} ", chain + "\n\n", key_pem(store._get_server_key()))
+        chain = pki.issue(server_key().public_key(), HOST)
+        status = await store.async_install_manual_cert(f"  {HOST.upper()} ", chain + "\n\n", key_pem(server_key()))
         return store, backing, status
 
     store, backing, status = run(go())
@@ -569,7 +570,7 @@ def test_rejected_manual_certificate_changes_nothing(pki: TestPKI) -> None:
         before = json.loads(json.dumps(store._data))
         chain = pki.issue(other_key().public_key(), HOST)
         with pytest.raises(CertProvisionError):
-            await store.async_install_manual_cert(HOST, chain, key_pem(store._get_server_key()))  # key mismatch
+            await store.async_install_manual_cert(HOST, chain, key_pem(server_key()))  # key mismatch
         with pytest.raises(CertProvisionError):
             await store.async_install_manual_cert("wrong.example", chain, key_pem(other_key()))  # hostname
         return before, json.loads(json.dumps(store._data))
@@ -885,7 +886,8 @@ def test_every_relay_issue_uses_a_new_broker_key_and_writes_it_with_its_certific
 
     store, backing, relay = run(go())
     first_load, issued, renewed = backing.writes  # exactly one write per issue
-    assert len({w["server_key_pem"] for w in (first_load, issued, renewed)}) == 3
+    assert "server_key_pem" not in first_load  # a broker key is only written with its certificate
+    assert issued["server_key_pem"] != renewed["server_key_pem"]
     for write, body in zip((issued, renewed), relay.issue_bodies, strict=True):
         csr = x509.load_pem_x509_csr(body["csr_pem"].encode())
         assert _leaf_numbers(write["server_cert_pem"]) == _public_numbers(write["server_key_pem"])
@@ -911,8 +913,9 @@ def test_acme_renewal_uses_a_new_broker_key_but_keeps_the_account_key(pki: TestP
 
     # Registering the account is a write of its own (EAB credentials are single use)
     first_load, account, issued, renewed = run(go()).writes
-    assert account["server_key_pem"] == first_load["server_key_pem"] and "server_cert_pem" not in account
-    assert len({w["server_key_pem"] for w in (account, issued, renewed)}) == 3
+    assert "server_key_pem" not in first_load
+    assert "server_key_pem" not in account and "server_cert_pem" not in account
+    assert issued["server_key_pem"] != renewed["server_key_pem"]
     for write in (issued, renewed):
         assert _leaf_numbers(write["server_cert_pem"]) == _public_numbers(write["server_key_pem"])
         assert {k: write[k] for k in LASTING_KEYS} == {k: first_load[k] for k in LASTING_KEYS}
@@ -951,7 +954,7 @@ def test_certificate_for_another_key_is_refused_and_the_old_pair_stays(pki: Test
             await store.async_provision_aws_acme(session, HOST, directory)
             old = _pair(store._data)
             fake.new_order_status = "valid"
-            fake.preissue_for = store._get_server_key().public_key()
+            fake.preissue_for = serialization.load_pem_private_key(store.server_key_pem.encode("ascii"), None).public_key()
             with pytest.raises(CertProvisionError) as exc:
                 await store.async_renew_if_needed(session, force=True)
             assert exc.value.error_code == "key_mismatch"
@@ -1002,6 +1005,156 @@ def test_renewal_that_cannot_be_saved_keeps_the_old_pair_and_is_tried_again(pki:
 
     store, backing, before = run(go())
     assert store._data == backing.data and store.server_key_pem != before["server_key_pem"]
+
+
+class FileBackedStore(MemStore):
+    """Behaves like Home Assistant's Store: it has a `path`, writes the storage envelope there,
+    and a failed write is only logged, never raised (helpers/storage.py, 2026.12.3)."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__()
+        self.path = str(path)
+        self.swallow_writes = False
+
+    async def async_save(self, data: dict[str, Any]) -> None:
+        if self.swallow_writes:
+            return  # disk full or read-only: Store logs "Error writing config" and returns
+        await super().async_save(data)
+        envelope = {"version": 1, "minor_version": 1, "key": "openix.certs", "data": data}
+        Path(self.path).write_text(json.dumps(envelope), encoding="ascii")
+
+    def on_disk(self) -> dict[str, Any]:
+        saved: dict[str, Any] = json.loads(Path(self.path).read_text(encoding="ascii"))["data"]
+        return saved
+
+
+def test_renewal_whose_save_returns_but_never_reaches_the_disk_keeps_the_old_pair_and_fails(
+    pki: TestPKI, tmp_path: Path
+) -> None:
+    async def go() -> tuple[OpenixCertStore, FileBackedStore, dict[str, Any]]:
+        backing = FileBackedStore(tmp_path / "openix.certs")
+        store = await loaded(backing)
+        async with relay_env(pki, store) as (_relay, session, base):
+            await store.async_provision_relay(session, base)
+            before = json.loads(json.dumps(store._data))
+            backing.swallow_writes = True
+            with pytest.raises(CertProvisionError):
+                await store.async_renew_if_needed(session, force=True)
+            assert store._data == before and backing.on_disk() == before
+            backing.swallow_writes = False
+            assert await store.async_renew_if_needed(session, force=True) is True
+        return store, backing, before
+
+    store, backing, before = run(go())
+    assert backing.on_disk() == store._data and store.server_key_pem != before["server_key_pem"]
+
+
+def test_unreadable_storage_file_counts_as_not_saved(tmp_path: Path) -> None:
+    broken = tmp_path / "broken"
+    broken.write_text("{not json", encoding="ascii")
+    listed = tmp_path / "listed"
+    listed.write_text("[1, 2]", encoding="ascii")
+    for path in (tmp_path / "missing", broken, listed):
+        assert certs_mod._read_saved_data(str(path)) is None
+
+
+def _counting_key_generator(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record the public key of every broker key generated from now on."""
+    made: list[str] = []
+    real = certs_mod._generate_server_key
+
+    def recording() -> rsa.RSAPrivateKey:
+        key = real()
+        made.append(str(key.public_key().public_numbers().n))
+        return key
+
+    monkeypatch.setattr(certs_mod, "_generate_server_key", recording)
+    return made
+
+
+def _csr_modulus(body: dict[str, Any]) -> int:
+    public = x509.load_pem_x509_csr(body["csr_pem"].encode()).public_key()
+    assert isinstance(public, rsa.RSAPublicKey)
+    return public.public_numbers().n
+
+
+def test_attempt_after_a_failed_one_asks_for_the_same_broker_key_and_a_new_one_after_success(
+    pki: TestPKI,
+) -> None:
+    """The CA may have finalized the failed order: a new key would make its certificate useless."""
+
+    async def go() -> tuple[OpenixCertStore, FakeRelay]:
+        store = await loaded()
+        async with relay_env(pki, store) as (relay, session, base):
+            await store.async_provision_relay(session, base)
+            relay.issue_override = ok_json({"error": "bad gateway"}, status=502)
+            with pytest.raises(CertProvisionError):
+                await store.async_renew_if_needed(session, force=True)
+            relay.issue_override = None
+            assert await store.async_renew_if_needed(session, force=True) is True
+            assert await store.async_renew_if_needed(session, force=True) is True
+        return store, relay
+
+    store, relay = run(go())
+    first, failed, retried, next_renewal = (_csr_modulus(b) for b in relay.issue_bodies)
+    assert failed == retried != first
+    assert next_renewal != retried
+    assert _public_numbers(store.server_key_pem).n == next_renewal
+
+
+def test_renewal_cancelled_after_the_key_was_made_reuses_that_key_next_time(
+    pki: TestPKI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made: list[str] = []
+
+    async def go() -> tuple[OpenixCertStore, FakeRelay]:
+        store = await loaded()
+        made_now = _counting_key_generator(monkeypatch)  # the first load's key is not counted
+        async with relay_env(pki, store) as (relay, session, base):
+            relay.issue_delay_s = 1.0
+            task = asyncio.create_task(store.async_renew_if_needed(session, force=True))
+            while relay.issue_calls < 1:
+                await asyncio.sleep(0.01)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            relay.issue_delay_s = 0.0
+            assert await store.async_renew_if_needed(session, force=True) is True
+        made.extend(made_now)
+        return store, relay
+
+    store, relay = run(go())
+    assert len(made) == 1  # the cancelled attempt made the only key; the retry reused it
+    assert _csr_modulus(relay.issue_bodies[-1]) == int(made[0])
+    assert str(_public_numbers(store.server_key_pem).n) == made[0]
+
+
+def test_attempt_after_a_key_mismatch_uses_a_new_broker_key(
+    pki: TestPKI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A certificate for another key means the CA holds an order this key cannot use: start over."""
+    fake = FakeAcmeServer(pki)
+    made: list[str] = []
+
+    async def go() -> OpenixCertStore:
+        store = await loaded()
+        made_now = _counting_key_generator(monkeypatch)  # the first load's key is not counted
+        async with acme_env(fake) as (session, directory):
+            await store.async_provision_aws_acme(session, HOST, directory)
+            fake.new_order_status = "valid"
+            fake.preissue_for = serialization.load_pem_private_key(store.server_key_pem.encode("ascii"), None).public_key()
+            with pytest.raises(CertProvisionError) as exc:
+                await store.async_renew_if_needed(session, force=True)
+            assert exc.value.error_code == "key_mismatch"
+            fake.new_order_status = "ready"
+            assert await store.async_renew_if_needed(session, force=True) is True
+        made.extend(made_now)
+        return store
+
+    store = run(go())
+    issued, refused, retried = made
+    assert len({issued, refused, retried}) == 3
+    assert str(_public_numbers(store.server_key_pem).n) == retried
 
 
 @pytest.mark.parametrize("mode", [CERT_MODE_RELAY, CERT_MODE_AWS_ACME])
