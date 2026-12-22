@@ -4,7 +4,7 @@ Every certificate the Local Device CA signs stays valid for 25 years and names o
 two certificates for the same purifier look alike to TLS. The ledger tells them apart by
 fingerprint: it remembers what was issued in the current pairing window, which certificate
 each purifier connected with (its pin), and which ones were offered to a known purifier that is
-being paired again. It only keeps records; nothing is refused here.
+being paired again. It says which certificate a purifier may use; the hub and the broker act on it.
 
 No Home Assistant imports and no I/O. MACs are passed as bare upper-case hex.
 """
@@ -97,10 +97,33 @@ class CertificateLedger:
     def was_issued(self, mac: str) -> bool:
         return mac in self._issued
 
+    def issued_now(self, mac: str, fingerprint: str) -> bool:
+        """Whether this very certificate was issued in the current window."""
+        return fingerprint in self._issued.get(mac, ())
+
+    def _is_new_for(self, device_id: str, mac: str, fingerprint: str) -> bool:
+        """Issued for this purifier and not used yet, so it may replace the pin."""
+        offered = any(pin.fingerprint == fingerprint for pin in self._next.get(device_id, ()))
+        return offered or self.issued_now(mac, fingerprint)
+
+    def accepts(self, device_id: str, mac: str, fingerprint: str) -> bool:
+        """Whether a known purifier may connect with this certificate. Changes nothing.
+
+        Without a pin (saved before pins were recorded) the first certificate is accepted. That
+        is not so for a pin that cannot be read: it may have been a different one.
+        """
+        if not fingerprint:
+            return False
+        if self._is_new_for(device_id, mac, fingerprint):
+            return True
+        if device_id in self._unreadable:
+            return False
+        pin = self._pins.get(device_id)
+        return pin is None or pin.fingerprint == fingerprint
+
     def bind(self, device_id: str, mac: str, fingerprint: str, now: str) -> bool:
         """Note that a purifier connected with this certificate; True when its pin changed."""
-        offered = any(pin.fingerprint == fingerprint for pin in self._next.get(device_id, ()))
-        if offered or fingerprint in self._issued.get(mac, ()):
+        if self._is_new_for(device_id, mac, fingerprint):
             # It took this one, so the other certificates issued to it are spare copies
             self._issued[mac] = [fingerprint]
             self._next.pop(device_id, None)
@@ -119,7 +142,7 @@ class CertificateLedger:
     def paired_now(self, device_id: str, mac: str) -> bool:
         """Whether this purifier has connected with a certificate from the current window."""
         pin = self._pins.get(device_id)
-        return pin is not None and pin.fingerprint in self._issued.get(mac, ())
+        return pin is not None and self.issued_now(mac, pin.fingerprint)
 
     def add_next(self, device_id: str, fingerprint: str, now: str) -> None:
         """A certificate is about to be offered to a purifier that already has one."""

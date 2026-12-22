@@ -51,6 +51,9 @@ from .const import (
 )
 from .issuance import CertificateLedger, CertificatePin
 from .issues import (
+    async_clear_all_refused_issues,
+    async_clear_refused_issue,
+    async_raise_refused_issue,
     async_update_broker_issue,
     async_update_certificate_issue,
     async_update_second_address_issue,
@@ -86,6 +89,21 @@ def _utc_now() -> str:
 def _normalize_mac(value: str) -> str:
     """Bare upper-case hex, so `84:72:07:AA:BB:CC` and `847207aabbcc` compare equal."""
     return "".join(ch for ch in value if ch.isalnum()).upper()
+
+
+def purifier_device_entry(hass: HomeAssistant, device_id: str) -> dr.DeviceEntry | None:
+    """The device registry entry of a purifier, if it has one yet."""
+    registry = dr.async_get(hass)
+    # `async_get_device` is deprecated (identifiers are only unique per config entry)
+    return next(
+        (
+            device
+            for config_entry in hass.config_entries.async_entries(DOMAIN)
+            for device in dr.async_entries_for_config_entry(registry, config_entry.entry_id)
+            if (DOMAIN, device_id) in device.identifiers
+        ),
+        None,
+    )
 
 
 @dataclass(frozen=True)
@@ -322,6 +340,8 @@ class OpenixHub:
             on_power_outage_boot=self._on_power_outage_boot,
             allow_new_device=self._new_device_allowed,
             on_certificate_bound=self._on_certificate_bound,
+            check_certificate=self._certificate_refusal,
+            on_certificate_refused=self._on_certificate_refused,
         )
         self.auth_server = OpenixAuthServer(
             self.cert_store,
@@ -353,6 +373,9 @@ class OpenixHub:
         # MACs a second address asked for: in the current window, and those not settled yet
         self._contested_now: set[str] = set()
         self._contested: dict[str, None] = {}
+        # Purifiers with a repair issue about a refused certificate, and whether the purifier
+        # was connected at that moment
+        self._refused: dict[str, bool] = {}
         self._newly_paired_ids: list[str] = []
         self._pairing_changed = asyncio.Event()
         # Repair-issue bookkeeping: what the renewal loop and renewals have seen going wrong
@@ -420,6 +443,9 @@ class OpenixHub:
             session = async_get_clientsession(self.hass)
             await self.cert_store.async_renew_if_needed(session)
 
+        # Left over from before a reload; whatever still applies is raised again. Before the
+        # broker starts, or it could remove one that was only just raised.
+        async_clear_all_refused_issues(self.hass)
         await self.mqtt_server.async_start()
         self._stopped = False
         for dev in self.devices.values():
@@ -794,9 +820,50 @@ class OpenixHub:
         """The certificate this purifier is known to connect with, if one is recorded."""
         return self._ledger.pin(device_id)
 
+    def _certificate_refusal(self, device_id: str, mac: str, fingerprint: str) -> str | None:
+        """Why the broker must not accept this certificate, or None. Changes nothing."""
+        mac = _normalize_mac(mac)
+        if device_id in self.devices:
+            if self._ledger.accepts(device_id, mac, fingerprint):
+                return None
+            return "not the certificate recorded for this purifier"
+        if any(_normalize_mac(dev.mac_hint) == mac for dev in self.devices.values()):
+            return "its MAC address belongs to a purifier with another id"
+        if not self._ledger.issued_now(mac, fingerprint):
+            return "unknown purifier with a certificate from an earlier pairing window"
+        return None
+
+    def _on_certificate_refused(self, dev: OpenixDevice) -> None:
+        if self._refused.get(dev.device_id) == dev.connected:
+            return  # reported already; it keeps retrying
+        self._refused[dev.device_id] = dev.connected
+        entry = purifier_device_entry(self.hass, dev.device_id)
+        async_raise_refused_issue(
+            self.hass,
+            dev.device_id,
+            name=(entry and (entry.name_by_user or entry.name)) or dev.short_id,
+            connected=dev.connected,
+        )
+
+    def _settle_refused(self, device_id: str) -> None:
+        if self._refused.pop(device_id, None) is not None:
+            async_clear_refused_issue(self.hass, device_id)
+
     def _on_certificate_bound(self, device_id: str, mac: str, fingerprint: str) -> None:
-        if self._ledger.bind(device_id, _normalize_mac(mac), fingerprint, _utc_now()):
+        changed = self._ledger.bind(device_id, _normalize_mac(mac), fingerprint, _utc_now())
+        if changed:
             self._save_states_now()
+            pin = self._ledger.pin(device_id)
+            if pin is not None and pin.origin == "adopted":
+                _LOGGER.info(
+                    "Purifier %s had no certificate on record: the first certificate it connected"
+                    " with is now the only one accepted",
+                    device_id,
+                )
+        # If the purifier was connected while somebody else was refused, connecting again proves
+        # nothing: the connected one may be the wrong one. Pairing it again settles that.
+        if changed or self._refused.get(device_id) is False:
+            self._settle_refused(device_id)
 
     def _save_states_now(self) -> None:
         # Written now, not with the debounced state save: that one waits for a first report, and
@@ -857,22 +924,9 @@ class OpenixHub:
         sw_version = dev.sw_version
         if sw_version is None:
             return
-        registry = dr.async_get(self.hass)
-        identifier = (DOMAIN, dev.device_id)
-        # `async_get_device` is deprecated (identifiers are only unique per config entry)
-        entry = next(
-            (
-                device
-                for config_entry in self.hass.config_entries.async_entries(DOMAIN)
-                for device in dr.async_entries_for_config_entry(
-                    registry, config_entry.entry_id
-                )
-                if identifier in device.identifiers
-            ),
-            None,
-        )
+        entry = purifier_device_entry(self.hass, dev.device_id)
         if entry is not None and entry.sw_version != sw_version:
-            registry.async_update_device(entry.id, sw_version=sw_version)
+            dr.async_get(self.hass).async_update_device(entry.id, sw_version=sw_version)
 
     def _on_power_outage_boot(
         self, dev: OpenixDevice, snapshot: PowerOutageSnapshot
@@ -937,6 +991,7 @@ class OpenixHub:
         self._ledger.forget(device_id, mac)
         self.auth_server.forget_mac(mac)
         self.refused_known.pop(device_id, None)
+        self._settle_refused(device_id)
         self._settle_second_address(mac)
         if device_id in self._newly_paired_ids:
             # Paired again in this window, it has to be announced again

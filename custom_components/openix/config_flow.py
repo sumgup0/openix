@@ -66,6 +66,7 @@ from .hub import (
     check_port_available,
     detect_local_ipv4,
     pick_free_port,
+    purifier_device_entry,
 )
 from .provisioning import pair_commands
 
@@ -1011,21 +1012,8 @@ class OpenixOptionsFlow(OptionsFlow):
             description_placeholders={"short_id": short},
         )
 
-    def _device_entry(self, device_id: str) -> dr.DeviceEntry | None:
-        registry = dr.async_get(self.hass)
-        # `async_get_device` is deprecated (identifiers are only unique per config entry)
-        return next(
-            (
-                device
-                for config_entry in self.hass.config_entries.async_entries(DOMAIN)
-                for device in dr.async_entries_for_config_entry(registry, config_entry.entry_id)
-                if (DOMAIN, device_id) in device.identifiers
-            ),
-            None,
-        )
-
     def _purifier_name(self, device_id: str) -> str:
-        entry = self._device_entry(device_id)
+        entry = purifier_device_entry(self.hass, device_id)
         return (entry and (entry.name_by_user or entry.name)) or device_id
 
     def _purifier_label(self, device_id: str) -> str:
@@ -1039,7 +1027,7 @@ class OpenixOptionsFlow(OptionsFlow):
         """Set the user-chosen name/area on the device. Its registry entry appears a moment late."""
         registry = dr.async_get(self.hass)
         for attempt in range(7):  # about 3 seconds
-            entry = self._device_entry(device_id)
+            entry = purifier_device_entry(self.hass, device_id)
             if entry is not None:
                 changes: dict[str, Any] = {"name_by_user": name}
                 if area_id:

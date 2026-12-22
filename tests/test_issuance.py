@@ -279,3 +279,36 @@ def test_the_first_address_keeps_the_mac_until_a_new_window_or_removal() -> None
     ledger.claim(MAC, "10.0.0.6")
     ledger.start_window()
     assert ledger.claimed_by(MAC) is None
+
+
+# ------------------------------------------------------------------ which certificate is accepted
+
+
+def test_a_known_purifier_is_accepted_only_with_its_pin_or_a_certificate_offered_to_it() -> None:
+    ledger = CertificateLedger()
+    ledger.load_pin(DEV, pin_dict("old"))
+    assert ledger.accepts(DEV, MAC, fp("old"))
+    assert not ledger.accepts(DEV, MAC, fp("new"))
+    ledger.add_next(DEV, fp("new"), NOW)
+    assert ledger.accepts(DEV, MAC, fp("old")) and ledger.accepts(DEV, MAC, fp("new"))
+    ledger.bind(DEV, MAC, fp("new"), NOW)
+    assert ledger.accepts(DEV, MAC, fp("new")) and not ledger.accepts(DEV, MAC, fp("old"))
+
+
+def test_a_purifier_without_a_record_accepts_one_but_an_unreadable_record_accepts_none() -> None:
+    ledger = CertificateLedger()
+    assert ledger.accepts(DEV, MAC, fp("any"))
+    ledger.load_pin(DEV, "damaged")
+    assert not ledger.accepts(DEV, MAC, fp("any"))
+    ledger.record_issued(MAC, fp("new"))
+    assert ledger.accepts(DEV, MAC, fp("new"))
+
+
+def test_a_certificate_that_could_not_be_read_is_never_accepted() -> None:
+    assert not CertificateLedger().accepts(DEV, MAC, "")
+
+
+def test_asking_whether_a_certificate_is_accepted_changes_nothing() -> None:
+    ledger = CertificateLedger()
+    ledger.accepts(DEV, MAC, fp("first"))
+    assert ledger.pin(DEV) is None and ledger.accepts(DEV, MAC, fp("second"))

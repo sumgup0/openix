@@ -488,6 +488,8 @@ class OpenixMqttServer:
         on_power_outage_boot: Callable[[OpenixDevice, PowerOutageSnapshot], None] | None = None,
         allow_new_device: Callable[[str], bool] | None = None,
         on_certificate_bound: Callable[[str, str, str], None] | None = None,
+        check_certificate: Callable[[str, str, str], str | None] | None = None,
+        on_certificate_refused: Callable[[OpenixDevice], None] | None = None,
     ) -> None:
         self._certs = cert_store
         self.bind_host = bind_host
@@ -504,6 +506,14 @@ class OpenixMqttServer:
         # Told (device id, certificate MAC, certificate fingerprint) for every authorized bind,
         # before the purifier is announced as new or updated
         self._on_certificate_bound = on_certificate_bound
+        # Asked with the same three values (the fingerprint is "" when the certificate cannot be
+        # read) for a bind that is otherwise fine: why it is refused, or None. A MAC in a
+        # certificate says who it was issued for, not that it is the one the purifier holds now.
+        self._check_certificate = check_certificate
+        # Told which known purifier somebody was refused for by that check
+        self._on_certificate_refused = on_certificate_refused
+        # Refusals already logged as a warning: (certificate CN, reason, known purifier or "")
+        self._warned_refusals: set[tuple[str, str, str]] = set()
         self.devices: dict[str, OpenixDevice] = {}
         self._server: asyncio.AbstractServer | None = None
         self._active_tasks: set[asyncio.Task[Any]] = set()
@@ -880,12 +890,24 @@ class OpenixMqttServer:
             return "purifier is connected and has no stored MAC to compare against"
         return None
 
-    @staticmethod
-    def _refuse(device_id: object, peer_ip: str, client_cn: str, refusal: str) -> NoReturn:
-        """Log one bounded, repr-escaped line and refuse the bind (the caller closes the session)."""
+    def _refuse(
+        self, device_id: object, peer_ip: str, client_cn: str, refusal: str
+    ) -> NoReturn:
+        """Log one bounded, repr-escaped line and refuse the bind (the caller closes the session).
+
+        A refused purifier keeps retrying, so only the first attempt is a warning until that
+        certificate gets in again. Unknown ids share one entry: the client makes them up, and
+        must not be able to grow the set or repeat the warning with them.
+        """
         shown = device_id[:80] if isinstance(device_id, str) else type(device_id).__name__
-        _LOGGER.warning(
-            "Refused purifier session from %s (cn=%r, device_id=%r): %s",
+        known_id = device_id if isinstance(device_id, str) and device_id in self.devices else ""
+        key = (client_cn, refusal, known_id)
+        level = logging.DEBUG if key in self._warned_refusals else logging.WARNING
+        self._warned_refusals.add(key)
+        _LOGGER.log(
+            level,
+            "Refused purifier session from %s (cn=%r, device_id=%r): %s"
+            " (further attempts are logged at debug level)",
             peer_ip,
             client_cn[:80],
             shown,
@@ -919,6 +941,14 @@ class OpenixMqttServer:
         refusal = self._bind_refusal(device_id, mac_hint, bound_device)
         if refusal is not None:
             self._refuse(device_id, peer_ip, client_cn, refusal)
+        if self._check_certificate is not None:
+            refusal = self._check_certificate(device_id, mac_hint, cert_fingerprint)
+            if refusal is not None:
+                known = self.devices.get(device_id)
+                if known is not None and self._on_certificate_refused is not None:
+                    self._on_certificate_refused(known)
+                self._refuse(device_id, peer_ip, client_cn, refusal)
+        self._warned_refusals = {key for key in self._warned_refusals if key[0] != client_cn}
 
         is_new = device_id not in self.devices
         dev = self.devices.get(device_id)

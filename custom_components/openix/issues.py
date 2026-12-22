@@ -26,6 +26,8 @@ ISSUE_CERTIFICATE_EXPIRING = "certificate_expiring"
 ISSUE_CERTIFICATE_EXPIRING_MANUAL = "certificate_expiring_manual"
 ISSUE_BROKER_NOT_RUNNING = "broker_not_running"
 ISSUE_SECOND_ADDRESS = "pairing_second_address"
+# One per purifier: this prefix plus the device id
+_REFUSED_PREFIX = "purifier_refused_"
 ALL_ISSUES = (
     ISSUE_CERTIFICATE_EXPIRING,
     ISSUE_CERTIFICATE_EXPIRING_MANUAL,
@@ -128,6 +130,40 @@ def async_update_second_address_issue(hass: HomeAssistant, macs: Collection[str]
     )
 
 
+def async_raise_refused_issue(
+    hass: HomeAssistant, device_id: str, *, name: str, connected: bool
+) -> None:
+    """Somebody was refused as this purifier because of the certificate they used.
+
+    When it is offline, that is most likely the purifier itself. When it is connected, one of
+    the two is not the real purifier, and Openix cannot tell which.
+    """
+    key = "purifier_identity_used" if connected else "purifier_certificate_refused"
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        _REFUSED_PREFIX + device_id,
+        is_fixable=False,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key=key,
+        translation_placeholders={"name": name},
+    )
+
+
+def async_clear_refused_issue(hass: HomeAssistant, device_id: str) -> None:
+    ir.async_delete_issue(hass, DOMAIN, _REFUSED_PREFIX + device_id)
+
+
+def async_clear_all_refused_issues(hass: HomeAssistant) -> None:
+    refused = [
+        issue_id
+        for domain, issue_id in ir.async_get(hass).issues
+        if domain == DOMAIN and issue_id.startswith(_REFUSED_PREFIX)
+    ]
+    for issue_id in refused:
+        ir.async_delete_issue(hass, DOMAIN, issue_id)
+
+
 def async_note_start_failure(hass: HomeAssistant, *, port: int, error: str) -> None:
     """A setup attempt could not start the broker; raise the issue if it keeps happening."""
     first = hass.data.setdefault(_FIRST_START_FAILURE_KEY, time.monotonic())
@@ -145,3 +181,4 @@ def async_clear_all(hass: HomeAssistant) -> None:
     hass.data.pop(_FIRST_START_FAILURE_KEY, None)
     for issue_id in ALL_ISSUES:
         ir.async_delete_issue(hass, DOMAIN, issue_id)
+    async_clear_all_refused_issues(hass)

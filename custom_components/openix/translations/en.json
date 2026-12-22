@@ -434,6 +434,14 @@
       "title": "Openix local broker is not running",
       "description": "The local broker that your purifiers connect to could not be started on port {port} for several minutes (last error: {error}). Another program may be using that port. Free the port or choose another one with Reconfigure on the Openix integration. This message goes away by itself once the broker is running."
     },
+    "purifier_certificate_refused": {
+      "title": "{name} cannot connect",
+      "description": "A device that says it is **{name}** tried to connect with a certificate Openix does not have on record for it, so it was refused. This can happen after you restored an older Home Assistant backup.\n\nTo fix it, open Configure on the Openix integration, choose Re-pair a Purifier and follow the steps. The purifier keeps its name, room and history. This message goes away by itself once the purifier connects."
+    },
+    "purifier_identity_used": {
+      "title": "Another device tried to connect as {name}",
+      "description": "**{name}** is connected, but a second device tried to connect in its place with a different certificate and was refused.\n\nChange something on {name} in Home Assistant, for example the fan speed. If the purifier reacts, nothing is needed: you can ignore this message, but it is worth finding out which device it was (the Home Assistant log has its address). If the purifier does not react, the connected device is not your purifier: open Configure on the Openix integration and choose Re-pair a Purifier. This message goes away once you re-pair or delete the purifier, or when Home Assistant restarts."
+    },
     "pairing_second_address": {
       "title": "Two devices asked to be the same purifier",
       "description": "While the pairing window was open, two network addresses asked for a certificate for the same purifier (MAC address ending in: {purifiers}). Openix gave one only to the first. This can be the purifier itself after it got a new address, or another device on your network pretending to be it.\n\nCheck that the purifier reacts when you change something in Home Assistant. If it does, you can ignore this message. If it does not, open Configure on the Openix integration and choose Re-pair a Purifier; if you had only just added it, delete it and pair it as a new purifier instead. This message goes away once the purifier is paired without a second device asking, when you delete it, or when Home Assistant restarts."
