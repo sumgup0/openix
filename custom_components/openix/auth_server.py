@@ -382,7 +382,9 @@ class OpenixAuthServer:
             f"Purifier {_format_mac(mac_upper)} ({peer_ip}) asked for a "
             f"{'setup token' if token else 'certificate'} "
             f"{'with a wrong' if keyed else 'without the'} pairing key: refused.",
-            {"stage": "window_key", "mac": mac_upper, "ip": peer_ip},
+            # No "mac": any device on the network can send this with a MAC it made up, and the
+            # unauthenticated status page would show its end as if it were a purifier's
+            {"stage": "window_key", "ip": peer_ip},
         )
         return None
 
