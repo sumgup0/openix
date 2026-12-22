@@ -14,9 +14,11 @@ import json
 import logging
 
 import pytest
-from stream_helpers import DEV, Link, control_topic, settle
+from stream_helpers import DEV, FakeSSL, Link, control_topic, settle
 from test_broker_edges import SUBACK, Rig, dev_of, scenario, sync
 
+from openix.certs import certificate_fingerprint
+from openix.mqtt_server import _extract_peer_fingerprint
 from openix.protocol import build_mqtt_publish
 
 OTHER_CN = "openix-112233445566"
@@ -314,3 +316,148 @@ async def test_refusal_is_logged_once_with_peer_certificate_and_requested_id(
     text = warnings[0].getMessage()
     assert "10.0.0.66" in text and repr(OTHER_CN) in text and repr(DEV) in text
     assert len(intruder.packets(SUBACK)) == 1
+
+
+# ------------------------------------------------------------------ which certificate was used
+
+
+@scenario()
+async def test_an_authorized_bind_reports_the_certificate_before_the_purifier_is_announced(rig: Rig) -> None:
+    calls: list[tuple[str, ...]] = []
+    rig.server._on_certificate_bound = lambda *args: calls.append(args)
+    rig.server._on_device_new = lambda dev: calls.append(("new", dev.device_id))
+
+    link = Link(rig.server, der=b"the certificate")
+    await link.attach()
+
+    assert calls == [(DEV, OWN_MAC, certificate_fingerprint(b"the certificate")), ("new", DEV)]
+
+
+@scenario()
+async def test_a_refused_bind_reports_no_certificate(rig: Rig) -> None:
+    await Link(rig.server).attach()
+    calls: list[tuple[str, ...]] = []
+    rig.server._on_certificate_bound = lambda *args: calls.append(args)
+
+    intruder = Link(rig.server, cn=OTHER_CN)
+    await intruder.connect()
+    assert await intruder.subscribe() == [0x80]
+    assert calls == []
+
+
+@pytest.mark.parametrize("der", [None, b""])
+@scenario()
+async def test_a_certificate_that_cannot_be_read_is_not_reported(rig: Rig, der: bytes | None) -> None:
+    calls: list[tuple[str, ...]] = []
+    rig.server._on_certificate_bound = lambda *args: calls.append(args)
+    await Link(rig.server, der=der).attach()
+    assert calls == []
+
+
+@pytest.mark.parametrize("ssl_obj", [None, FakeSSL(ValueError("handshake gone")), FakeSSL({}, "text")])
+def test_the_certificate_fingerprint_is_extracted_defensively(ssl_obj: object) -> None:
+    assert _extract_peer_fingerprint(ssl_obj) == ""
+
+
+# ------------------------------------------------------------------ certificates the hub refuses
+
+
+@scenario()
+async def test_a_valid_certificate_with_another_fingerprint_is_refused_for_a_known_purifier(rig: Rig) -> None:
+    good = certificate_fingerprint(b"good")
+    asked: list[tuple[str, str, str]] = []
+    refused: list[tuple[str, bool]] = []
+
+    def check(device_id: str, mac: str, fingerprint: str) -> str | None:
+        asked.append((device_id, mac, fingerprint))
+        return None if fingerprint == good else "not the recorded one"
+
+    rig.server._check_certificate = check
+    rig.server._on_certificate_refused = lambda dev: refused.append((dev.device_id, dev.connected))
+    owner = Link(rig.server, der=b"good")
+    await owner.attach()
+    dev = dev_of(rig)
+
+    intruder = Link(rig.server, der=b"other", peer=("10.0.0.66", 4000))
+    await intruder.connect()
+    assert await intruder.subscribe() == [0x80]
+    await ended(intruder)
+    reporter = Link(rig.server, der=b"other")
+    await reporter.connect()
+    reporter.event("A210", {"A02": "0"})
+    await ended(reporter)
+
+    assert dev.writer is owner.writer and dev.connected and dev.peer_ip == "10.0.0.5"
+    assert asked[1] == (DEV, OWN_MAC, certificate_fingerprint(b"other"))
+    assert refused == [(DEV, True), (DEV, True)]
+    await sync(owner)
+
+
+@scenario()
+async def test_a_refused_certificate_creates_no_purifier_and_reports_none(rig: Rig) -> None:
+    refused: list[object] = []
+    rig.server._check_certificate = lambda *_args: "no"
+    rig.server._on_certificate_refused = refused.append
+    link = Link(rig.server)
+    await link.connect()
+    assert await link.subscribe() == [0x80]
+    await ended(link)
+    assert not rig.server.devices and not rig.new and refused == []
+
+
+@pytest.mark.parametrize("der", [None, b""])
+@scenario()
+async def test_a_certificate_that_cannot_be_read_is_left_to_the_check(rig: Rig, der: bytes | None) -> None:
+    rig.server._check_certificate = lambda _dev, _mac, fingerprint: None if fingerprint else "unreadable"
+    link = Link(rig.server, der=der)
+    await link.connect()
+    assert await link.subscribe() == [0x80]
+    await ended(link)
+
+
+@scenario()
+async def test_a_purifier_that_keeps_retrying_is_warned_about_once_until_it_gets_in(
+    rig: Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    allowed = False
+    rig.server._check_certificate = lambda *_args: None if allowed else "not the recorded one"
+    rig.server.seed_device(DEV, mac_hint=OWN_MAC)
+
+    async def attempt() -> None:
+        link = Link(rig.server)
+        await link.connect()
+        await link.subscribe()
+        if allowed:
+            await link.finish()
+        else:
+            await ended(link)
+
+    def levels() -> list[int]:
+        return [r.levelno for r in caplog.records if "Refused purifier session" in r.getMessage()]
+
+    with caplog.at_level(logging.DEBUG, logger="openix.mqtt_server"):
+        for _ in range(3):
+            await attempt()
+        assert levels() == [logging.WARNING, logging.DEBUG, logging.DEBUG]
+        other = Link(rig.server, cn=OTHER_CN)  # another certificate gets its own warning
+        await other.connect()
+        await other.subscribe()
+        assert levels()[-1] == logging.WARNING
+        allowed = True
+        await attempt()
+        allowed = False
+        await attempt()
+        assert levels()[-1] == logging.WARNING
+
+
+@scenario(allow_new_device=lambda mac: False)
+async def test_inventing_device_ids_does_not_bring_the_refusal_warning_back(
+    rig: Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="openix.mqtt_server"):
+        for n in range(4):
+            link = Link(rig.server, dev_id=f"AABBCC112233_{n}")
+            await link.connect()
+            await link.subscribe()
+            await ended(link)
+    assert len([r for r in caplog.records if "Refused purifier session" in r.getMessage()]) == 1

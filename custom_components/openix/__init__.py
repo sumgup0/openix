@@ -169,16 +169,19 @@ async def async_remove_entry(hass: HomeAssistant, entry: OpenixConfigEntry) -> N
 async def async_remove_config_entry_device(
     hass: HomeAssistant, entry: OpenixConfigEntry, device_entry: dr.DeviceEntry
 ) -> bool:
-    """Allow deleting a purifier from the UI once it is no longer connected.
+    """Allow deleting a purifier from the UI, connected or not.
 
-    A purifier that is still plugged in and paired would simply reconnect and reappear,
-    so removal is refused while its mTLS session is up.
+    Its certificate stops working here, so a unit that is still plugged in keeps retrying but
+    stays out until it is paired again. Refusing while it is connected would mean that a device
+    that should not be there could not be removed for as long as it stays connected.
     """
     hub = entry.runtime_data
-    device_id = next(
-        (ident for domain, ident in device_entry.identifiers if domain == DOMAIN), None
-    )
-    return device_id is None or await hub.async_forget_device(device_id)
+    # All of them: one paired twice with an older version has two, and whichever stayed behind
+    # would bring the device back
+    for domain, device_id in device_entry.identifiers:
+        if domain == DOMAIN:
+            await hub.async_forget_device(device_id)
+    return True
 
 
 async def _async_reload_entry(hass: HomeAssistant, entry: OpenixConfigEntry) -> None:
@@ -203,11 +206,28 @@ def _register_services(hass: HomeAssistant) -> None:
             )
         return hub
 
+    def _purifier_of(entity_id: str) -> str:
+        """The device id of the purifier one of our entities belongs to."""
+        ent = er.async_get(hass).async_get(entity_id)
+        dev_entry = dr.async_get(hass).async_get(ent.device_id) if ent and ent.device_id else None
+        device_id = next(
+            (ident for dom, ident in dev_entry.identifiers if dom == DOMAIN), None
+        ) if dev_entry else None
+        if not device_id:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="not_an_openix_purifier",
+                translation_placeholders={"entity_id": entity_id},
+            )
+        return device_id
+
     async def _svc_start_pairing(call: ServiceCall) -> None:
         hub = _loaded_hub()
         timeout_s = int(call.data.get("duration", DEFAULT_PAIRING_TIMEOUT_S))
+        entity_id = call.data.get("entity_id")
+        pair_again_id = _purifier_of(str(entity_id)) if entity_id else None
         try:
-            await hub.async_start_pairing(timeout_s=timeout_s)
+            await hub.async_start_pairing(timeout_s=timeout_s, pair_again_id=pair_again_id)
         except (OSError, CertProvisionError) as err:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
@@ -239,17 +259,7 @@ def _register_services(hass: HomeAssistant) -> None:
                 translation_domain=DOMAIN, translation_key="attribute_required"
             )
 
-        ent = er.async_get(hass).async_get(entity_id)
-        dev_entry = dr.async_get(hass).async_get(ent.device_id) if ent and ent.device_id else None
-        device_id = next(
-            (ident for dom, ident in dev_entry.identifiers if dom == DOMAIN), None
-        ) if dev_entry else None
-        if not device_id:
-            raise ServiceValidationError(
-                translation_domain=DOMAIN,
-                translation_key="not_an_openix_purifier",
-                translation_placeholders={"entity_id": entity_id},
-            )
+        device_id = _purifier_of(entity_id)
         try:
             confirmed = await hub.mqtt_server.async_send_command(device_id, attr, val)
         except ConnectionError as err:
@@ -273,7 +283,8 @@ def _register_services(hass: HomeAssistant) -> None:
             {
                 vol.Optional("duration", default=DEFAULT_PAIRING_TIMEOUT_S): vol.All(
                     vol.Coerce(int), vol.Range(min=60, max=1800)
-                )
+                ),
+                vol.Optional("entity_id"): cv.entity_id,
             }
         ),
     )

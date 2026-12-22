@@ -181,7 +181,9 @@ def _pwsh() -> str | None:
 class FakeHomeAssistant:
     """Serves /openix/pair/status with a scripted list of `newly_paired_count` values."""
 
-    def __init__(self, counts: list[int], active: bool = True) -> None:
+    def __init__(
+        self, counts: list[int], active: bool = True, events: list[list[dict[str, str]]] | None = None
+    ) -> None:
         self.counts = list(counts)
         self.requests = 0
         outer = self
@@ -189,9 +191,10 @@ class FakeHomeAssistant:
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:  # noqa: N802
                 idx = min(outer.requests, len(outer.counts) - 1)
+                shown = events[min(outer.requests, len(events) - 1)] if events else []
                 outer.requests += 1
                 body = json.dumps(
-                    {"active": active, "remaining_s": 500, "newly_paired_count": outer.counts[idx], "events": []}
+                    {"active": active, "remaining_s": 500, "newly_paired_count": outer.counts[idx], "events": shown}
                 ).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -790,7 +793,10 @@ def test_wizard_progress_and_menus_have_translations_and_real_steps() -> None:
         text = options["progress"][action]
         # The placeholders the wizard supplies must be the only ones the text uses.
         used = set(re.findall(r"\{(\w+)\}", text))
-        assert used <= {"pair_url", "mac_cmd", "win_cmd"}, used
+        supplied = {"pair_url", "mac_cmd", "win_cmd"}
+        if action == "wait_for_purifier_again":
+            supplied.add("name")  # the one the user chose
+        assert used <= supplied, used
     assert {"init", "pair_next", "pairing_timed_out"} <= set(menus)
     for step, opts in menus.items():
         translated = options["step"][step]["menu_options"]
@@ -1031,3 +1037,123 @@ def test_pair_commands_single_quote_the_url_for_the_shell() -> None:
     mac, win = pair_commands("http://h'x")
     assert "'http://h'\\''x/openix/pair.py'" in mac
     assert "'http://h''x/openix/pair.ps1'" in win
+
+
+# --- a refused purifier -------------------------------------------------------------------
+
+_TAIL = MAC.replace(":", "")[-4:].upper()
+
+
+def _event(stage: str, tail: str = _TAIL, time_: str = "10:00:30") -> dict[str, str]:
+    return {"time": time_, "level": "warning", "message": f"{stage} {tail}", "stage": stage, "mac_tail": tail}
+
+
+def _helper_output(kind: str, tmp_path: Path, ha: FakeHomeAssistant, seconds: str) -> str:
+    srv = FakePurifier("lower", [("Home WiFi", HOME_BSSID)])
+    try:
+        if kind == "py":
+            res = _run_py(tmp_path, srv, "--mac", MAC, "--ssid", "Home WiFi", "--password", "pw",
+                          "--status-url", ha.url, "--confirm-seconds", seconds)
+        else:
+            res = _run_ps1(tmp_path, srv, "-Mac", MAC, "-Ssid", "Home WiFi", "-Password", "pw",
+                           "-StatusUrl", ha.url, "-ConfirmSeconds", seconds)
+    finally:
+        srv.close()
+        ha.close()
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "Traceback" not in res.stderr
+    return res.stdout
+
+
+_HELPERS = [
+    "py",
+    pytest.param("ps1", marks=pytest.mark.skipif(_pwsh() is None, reason="PowerShell (pwsh) not installed")),
+]
+
+
+@pytest.mark.parametrize("kind", _HELPERS)
+@pytest.mark.parametrize("stage,said", [
+    ("already_paired", "already paired"), ("other_purifier", "open for a different purifier"),
+])
+def test_the_helper_says_at_once_that_a_known_purifier_needs_the_re_pair_choice(
+    tmp_path: Path, kind: str, stage: str, said: str
+) -> None:
+    ha = FakeHomeAssistant([0], events=[[], [_event("token", "0000")], [_event(stage)]])
+    started = time.monotonic()
+    out = _helper_output(kind, tmp_path, ha, "60")
+    assert time.monotonic() - started < 40
+    assert said in out and "Re-pair a Purifier" in out
+    # Refused by a window for another purifier, this one may also be new
+    assert ("Pair a New Purifier" in out) == (stage == "other_purifier")
+    assert "Check:" not in out and "[DONE]" not in out
+    # Seen on a C545: it keeps asking for two minutes; after that only the helper brings it back
+    assert "still blinks 2 minutes after that, run this helper again" in out
+    assert ("offline" in out) == (stage == "already_paired")
+
+
+@pytest.mark.parametrize("kind", _HELPERS)
+def test_the_helper_does_not_ask_for_a_name_because_a_re_paired_purifier_has_one(
+    tmp_path: Path, kind: str
+) -> None:
+    out = _helper_output(kind, tmp_path, FakeHomeAssistant([0, 1]), "30")
+    assert "[DONE]" in out and "Home Assistant screen" in out
+    assert "to name it" not in out
+
+
+def test_everything_that_mentions_the_wifi_button_covers_a_light_that_already_blinks() -> None:
+    """A refused purifier blinks all the time, so "until it blinks" says nothing to its owner."""
+    import asyncio
+
+    page = asyncio.run(OpenixPairPageView().get(_page_request(_fake_hub([], [])))).text
+    strings = json.loads((ROOT / "custom_components/openix/strings.json").read_text(encoding="utf-8"))
+    texts = {
+        "py": render_pair_script(broker_host=BROKER, auth_url=AUTH, mqtt_port=PORT),
+        "ps1": render_pair_ps1(broker_host=BROKER, auth_url=AUTH, mqtt_port=PORT),
+        "page": page,
+        "wizard": strings["options"]["progress"]["wait_for_purifier"],
+        "wizard, re-pair": strings["options"]["progress"]["wait_for_purifier_again"],
+    }
+    for name, text in texts.items():
+        assert "even if its light already blinks" in text, name
+        assert not re.search(r"until (it|its light) blinks", text), name
+
+
+@pytest.mark.parametrize("kind", _HELPERS)
+def test_the_helper_ignores_refusals_that_are_old_or_about_another_purifier(tmp_path: Path, kind: str) -> None:
+    old = _event("already_paired", time_="09:00:00")
+    ha = FakeHomeAssistant([0], events=[[old], [old, _event("already_paired", "0000")]])
+    out = _helper_output(kind, tmp_path, ha, "1")
+    assert "already paired" not in out and "has not shown up" in out
+
+
+@pytest.mark.parametrize("kind", _HELPERS)
+def test_the_helper_keeps_waiting_when_another_device_asked_and_mentions_it_at_the_end(
+    tmp_path: Path, kind: str
+) -> None:
+    events = [[], [_event("second_address")]]
+    assert "[DONE]" in _helper_output(kind, tmp_path, FakeHomeAssistant([0, 0, 1], events=events), "30")
+    out = _helper_output(kind, tmp_path, FakeHomeAssistant([0], events=events), "1")
+    assert "another address" in out
+
+
+def test_pair_status_gives_only_the_end_of_the_mac() -> None:
+    import asyncio
+
+    events = [
+        {"time": "1", "level": "warning", "message": "x", "meta": {"stage": "already_paired", "mac": "AABBCCDDEEFF"}},
+        {"time": "2", "level": "info", "message": "y", "meta": {"mac": "AA:BB:CC:DD:EE:01"}},
+        {"time": "3", "level": "info", "message": "z", "meta": {}},
+    ]
+    resp = asyncio.run(OpenixPairStatusView().get(_view_request(_fake_hub(events, []))))
+    assert [e["mac_tail"] for e in json.loads(resp.text)["events"]] == ["EEFF", "EE01", ""]
+    assert "CC" not in resp.text
+
+
+def test_pair_page_can_tell_that_a_purifier_is_already_paired() -> None:
+    import asyncio
+
+    page = asyncio.run(OpenixPairPageView().get(_view_request(_fake_hub([], [])))).text
+    assert 'id="refused-note"' in page and "Re-pair a Purifier" in page
+    assert 'stages.has("already_paired")' in page
+    assert "still blinks after 2 minutes, run the helper again" in page
+    assert "to name your purifier" not in page  # a re-paired one has its name already

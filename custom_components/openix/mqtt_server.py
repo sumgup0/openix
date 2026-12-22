@@ -25,7 +25,7 @@ import ssl
 import time
 from typing import Any, NoReturn, cast
 
-from .certs import OpenixCertStore
+from .certs import OpenixCertStore, certificate_fingerprint
 from .const import (
     ATTR_CHILD_LOCK,
     ATTR_DISPLAY_BRIGHTNESS,
@@ -268,6 +268,17 @@ def _extract_peer_cn(ssl_obj: Any) -> str:
     return ""
 
 
+def _extract_peer_fingerprint(ssl_obj: Any) -> str:
+    """Fingerprint of the client certificate, or "" when it cannot be read."""
+    if ssl_obj is None:
+        return ""
+    try:
+        der = ssl_obj.getpeercert(binary_form=True)
+    except Exception:  # noqa: BLE001
+        return ""
+    return certificate_fingerprint(der) if isinstance(der, bytes) and der else ""
+
+
 def _mac_from_cn(cn: str) -> str:
     if cn.lower().startswith("openix-") and len(cn) == 19:
         raw = cn[7:].upper()
@@ -476,6 +487,9 @@ class OpenixMqttServer:
         on_pairing_device_connected: Callable[[OpenixDevice], None] | None = None,
         on_power_outage_boot: Callable[[OpenixDevice, PowerOutageSnapshot], None] | None = None,
         allow_new_device: Callable[[str], bool] | None = None,
+        on_certificate_bound: Callable[[str, str, str], None] | None = None,
+        check_certificate: Callable[[str, str, str], str | None] | None = None,
+        on_certificate_refused: Callable[[OpenixDevice], None] | None = None,
     ) -> None:
         self._certs = cert_store
         self.bind_host = bind_host
@@ -489,6 +503,17 @@ class OpenixMqttServer:
         # allows it (standalone use). Home Assistant allows it only for a certificate issued
         # in the pairing window that is open right now.
         self._allow_new_device = allow_new_device
+        # Told (device id, certificate MAC, certificate fingerprint) for every authorized bind,
+        # before the purifier is announced as new or updated
+        self._on_certificate_bound = on_certificate_bound
+        # Asked with the same three values (the fingerprint is "" when the certificate cannot be
+        # read) for a bind that is otherwise fine: why it is refused, or None. A MAC in a
+        # certificate says who it was issued for, not that it is the one the purifier holds now.
+        self._check_certificate = check_certificate
+        # Told which known purifier somebody was refused for by that check
+        self._on_certificate_refused = on_certificate_refused
+        # Refusals already logged as a warning: (certificate CN, reason, known purifier or "")
+        self._warned_refusals: set[tuple[str, str, str]] = set()
         self.devices: dict[str, OpenixDevice] = {}
         self._server: asyncio.AbstractServer | None = None
         self._active_tasks: set[asyncio.Task[Any]] = set()
@@ -544,6 +569,22 @@ class OpenixMqttServer:
         if mcu_version and not dev.state.mcu_version:
             dev.state.mcu_version = mcu_version
         return dev
+
+    async def async_remove_device(self, device_id: str) -> None:
+        """Forget a purifier and close its session, if it has one.
+
+        The record goes before the socket is closed. The session then ends without publishing
+        anything, so nothing is set up again for a purifier that no longer exists. Whether it
+        may come back is up to `allow_new_device`.
+        """
+        dev = self.devices.pop(device_id, None)
+        if dev is None:
+            return
+        writer, dev.writer = dev.writer, None
+        dev.connected = False
+        self._fail_pending(dev)
+        if writer is not None:
+            await self._close_writer(writer)
 
     async def async_start(self) -> None:
         """Start the TLS 1.2 mTLS MQTT listener."""
@@ -641,6 +682,7 @@ class OpenixMqttServer:
         ssl_obj = writer.get_extra_info("ssl_object")
         client_cn = _extract_peer_cn(ssl_obj)
         mac_hint = _mac_from_cn(client_cn)
+        cert_fingerprint = _extract_peer_fingerprint(ssl_obj)
 
         _LOGGER.debug(
             "Accepted mTLS connection from %s (client_cn=%r)", peer_ip, client_cn[:80]
@@ -668,6 +710,12 @@ class OpenixMqttServer:
             while True:
                 pkt = await read_mqtt_packet(reader, timeout_s=idle_timeout)
                 if pkt is None:
+                    break
+                if (
+                    bound_device is not None
+                    and self.devices.get(bound_device.device_id) is not bound_device
+                ):
+                    # Removed meanwhile: packets that were already received must not be applied
                     break
                 pkt_type, flags, body = pkt
 
@@ -719,6 +767,7 @@ class OpenixMqttServer:
                                     peer_ip=peer_ip,
                                     client_cn=client_cn,
                                     mac_hint=mac_hint,
+                                    cert_fingerprint=cert_fingerprint,
                                     bound_device=bound_device,
                                 )
                             except _BindRefused as err:
@@ -759,6 +808,7 @@ class OpenixMqttServer:
                             peer_ip=peer_ip,
                             client_cn=client_cn,
                             mac_hint=mac_hint,
+                            cert_fingerprint=cert_fingerprint,
                         )
                     except _BindRefused as err:
                         reason = f"refused: {err}"
@@ -840,12 +890,24 @@ class OpenixMqttServer:
             return "purifier is connected and has no stored MAC to compare against"
         return None
 
-    @staticmethod
-    def _refuse(device_id: object, peer_ip: str, client_cn: str, refusal: str) -> NoReturn:
-        """Log one bounded, repr-escaped line and refuse the bind (the caller closes the session)."""
+    def _refuse(
+        self, device_id: object, peer_ip: str, client_cn: str, refusal: str
+    ) -> NoReturn:
+        """Log one bounded, repr-escaped line and refuse the bind (the caller closes the session).
+
+        A refused purifier keeps retrying, so only the first attempt is a warning until that
+        certificate gets in again. Unknown ids share one entry: the client makes them up, and
+        must not be able to grow the set or repeat the warning with them.
+        """
         shown = device_id[:80] if isinstance(device_id, str) else type(device_id).__name__
-        _LOGGER.warning(
-            "Refused purifier session from %s (cn=%r, device_id=%r): %s",
+        known_id = device_id if isinstance(device_id, str) and device_id in self.devices else ""
+        key = (client_cn, refusal, known_id)
+        level = logging.DEBUG if key in self._warned_refusals else logging.WARNING
+        self._warned_refusals.add(key)
+        _LOGGER.log(
+            level,
+            "Refused purifier session from %s (cn=%r, device_id=%r): %s"
+            " (further attempts are logged at debug level)",
             peer_ip,
             client_cn[:80],
             shown,
@@ -864,6 +926,7 @@ class OpenixMqttServer:
         peer_ip: str,
         client_cn: str,
         mac_hint: str,
+        cert_fingerprint: str = "",
         bound_device: OpenixDevice | None = None,
     ) -> OpenixDevice:
         """Bind this session to a purifier, or raise `_BindRefused` without touching any purifier.
@@ -878,6 +941,14 @@ class OpenixMqttServer:
         refusal = self._bind_refusal(device_id, mac_hint, bound_device)
         if refusal is not None:
             self._refuse(device_id, peer_ip, client_cn, refusal)
+        if self._check_certificate is not None:
+            refusal = self._check_certificate(device_id, mac_hint, cert_fingerprint)
+            if refusal is not None:
+                known = self.devices.get(device_id)
+                if known is not None and self._on_certificate_refused is not None:
+                    self._on_certificate_refused(known)
+                self._refuse(device_id, peer_ip, client_cn, refusal)
+        self._warned_refusals = {key for key in self._warned_refusals if key[0] != client_cn}
 
         is_new = device_id not in self.devices
         dev = self.devices.get(device_id)
@@ -925,6 +996,8 @@ class OpenixMqttServer:
             peer_ip,
             client_cn or "<none>",
         )
+        if cert_fingerprint and self._on_certificate_bound:
+            self._on_certificate_bound(device_id, mac_hint, cert_fingerprint)
         if is_new and self._on_device_new:
             self._on_device_new(dev)
         self._notify(dev)
@@ -943,6 +1016,7 @@ class OpenixMqttServer:
         peer_ip: str,
         client_cn: str,
         mac_hint: str,
+        cert_fingerprint: str,
     ) -> OpenixDevice | None:
         try:
             data = json.loads(payload.decode("utf-8"))
@@ -982,6 +1056,7 @@ class OpenixMqttServer:
                 peer_ip=peer_ip,
                 client_cn=client_cn,
                 mac_hint=mac_hint,
+                cert_fingerprint=cert_fingerprint,
             )
 
         bound_device.last_seen = time.time()
@@ -1126,6 +1201,8 @@ class OpenixMqttServer:
         power on -> Manual -> High would publish two intermediate states. Holding them lets
         Home Assistant and HomeKit see a single clean transition to the final state.
         """
+        if self.devices.get(dev.device_id) is not dev:
+            return  # removed while an operation was still running
         if dev.hold_count:
             dev.update_held = True
             return

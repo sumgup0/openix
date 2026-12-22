@@ -7,6 +7,11 @@ start_pairing:
           min: 60
           max: 1800
           unit_of_measurement: s
+    entity_id:
+      selector:
+        entity:
+          integration: openix
+          domain: fan
 
 stop_pairing:
 

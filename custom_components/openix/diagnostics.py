@@ -72,7 +72,10 @@ def _scrub(value: Any, pattern: re.Pattern[str] | None) -> Any:
     return value
 
 
-def _purifier(dev: OpenixDevice, now_wall: float, now_mono: float) -> dict[str, Any]:
+def _purifier(
+    hub: OpenixHub, dev: OpenixDevice, now_wall: float, now_mono: float
+) -> dict[str, Any]:
+    pin = hub.certificate_pin(dev.device_id)
     return {
         "device_id": dev.device_id,
         "mac_hint": dev.mac_hint,
@@ -89,6 +92,7 @@ def _purifier(dev: OpenixDevice, now_wall: float, now_mono: float) -> dict[str, 
         "seconds_since_link_lost": (
             round(now_mono - dev.link_lost_at, 1) if dev.link_lost_at is not None else None
         ),
+        "certificate": {"pinned": pin is not None, "origin": pin.origin if pin else None},
         "restore_after_power_loss": dev.restore_after_power_loss,
         "session": {
             "saw_a240": dev.session_saw_a240,
@@ -147,7 +151,7 @@ async def async_get_config_entry_diagnostics(
             "entry": {"data": dict(entry.data), "options": dict(entry.options)},
             **_hub_summary(hub),
             "purifiers": [
-                _purifier(dev, now_wall, now_mono) for dev in hub.devices.values()
+                _purifier(hub, dev, now_wall, now_mono) for dev in hub.devices.values()
             ],
         },
     )
@@ -165,6 +169,6 @@ async def async_get_device_diagnostics(
         hub,
         {
             **_hub_summary(hub),
-            "purifier": _purifier(dev, now_wall, now_mono) if dev else None,
+            "purifier": _purifier(hub, dev, now_wall, now_mono) if dev else None,
         },
     )

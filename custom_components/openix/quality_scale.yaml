@@ -60,9 +60,11 @@ rules:
   reauthentication-flow:
     status: exempt
     comment: >-
-      There is no account or credential that can expire or be revoked. Purifiers authenticate
-      with certificates issued by the hub's own CA; a manually supplied broker certificate is
-      replaced through the reconfigure flow and flagged by a repair issue before it expires.
+      There is no account to sign in to. Purifiers authenticate with certificates issued by the
+      hub's own CA; one that is refused raises a repair issue that leads to "Re-pair a Purifier"
+      in the options flow, because the fix is made at that purifier and not in the config entry.
+      A manually supplied broker certificate is replaced through the reconfigure flow and flagged
+      by a repair issue before it expires.
   test-coverage: done
 
   # Gold
@@ -98,7 +100,7 @@ rules:
   repair-issues: done
   stale-devices:
     status: done
-    comment: A purifier that is no longer connected can be deleted from the device page.
+    comment: A purifier can be deleted from the device page; if it is connected, its session is closed.
 
   # Platinum
   async-dependency:

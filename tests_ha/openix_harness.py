@@ -47,7 +47,7 @@ from custom_components.openix.protocol import (
 
 BROKER_HOST = "localhost"
 MAC = "AABBCC112233"
-DEVICE_ID = "AABBCC112233_ha"
+DEVICE_ID = "AABBCC112233_HA00000001"  # MAC plus the setup token of its last pairing
 
 
 async def wait_for(
@@ -144,6 +144,9 @@ class FakePurifier:
     Like the real unit it applies every incoming A211 attribute and answers with a *full*
     A210 report, also when the value did not change. Sleep forces Manual + PlasmaWave off
     and leaving it (a mode change while sleeping) drops back to Low, as on the real unit.
+
+    Pairing it again gives it a new device id: its MAC plus the setup token it was handed (seen
+    on a C545 on 2026-12-21). `device_id` is the id from the pairing before the test.
     """
 
     def __init__(
@@ -162,6 +165,7 @@ class FakePurifier:
         self.ignore: set[str] = set()
         self.received: list[tuple[str, str]] = []
         self._pid = 100
+        self._was_in_use = False
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._task: asyncio.Task[None] | None = None
@@ -182,6 +186,8 @@ class FakePurifier:
         reply = await self._auth_get(auth_port, f"/auth/register/auth/{self.mac}/{token}")
         assert reply["headers"]["resultCode"] == "S100", reply
         self._credentials = (reply["body"]["deviceCert"], reply["body"]["privateKey"])
+        if self._was_in_use:
+            self.device_id = f"{self.mac}_{token}"
 
     async def _auth_get(self, port: int, path: str) -> dict[str, Any]:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -233,6 +239,7 @@ class FakePurifier:
         await writer.drain()
         assert (await read_mqtt_packet(reader, timeout_s=5))[0] == MQTT_SUBACK
 
+        self._was_in_use = True
         self._reader, self._writer = reader, writer
         self._task = asyncio.create_task(self._run(reader, writer))
         if announce:

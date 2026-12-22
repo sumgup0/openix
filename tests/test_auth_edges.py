@@ -10,6 +10,7 @@ import asyncio
 import json
 import socket
 import ssl
+import threading
 import time
 from types import SimpleNamespace
 from typing import Any
@@ -18,7 +19,13 @@ import pytest
 from stream_helpers import FakeWriter
 
 import openix.auth_server as auth_mod
-from openix.auth_server import OpenixAuthServer, _format_mac, _http_json_response, _printable
+from openix.auth_server import (
+    OpenixAuthServer,
+    Refusal,
+    _format_mac,
+    _http_json_response,
+    _printable,
+)
 
 MAC = "AABBCC112233"
 
@@ -459,3 +466,148 @@ def test_stop_closes_open_connections_and_survives_a_listener_that_will_not_clos
         assert events.items[-1][0] == "info"
 
     run(go())
+
+
+# ------------------------------------------------------------------ reporting issued certificates
+
+
+async def _token(srv: OpenixAuthServer) -> str:
+    _w, _status, _headers, body = await exchange(srv, get(f"/auth/register/token/{MAC}"))
+    return str(body["body"]["token"])
+
+
+def test_an_issued_certificate_is_reported_before_the_purifier_gets_it() -> None:
+    async def go() -> None:
+        writer = FakeWriter()
+        reported: list[tuple[str, str, str, bytes]] = []
+
+        async def on_issued(mac: str, peer_ip: str, cert_pem: str) -> None:
+            await asyncio.sleep(0)
+            reported.append((mac, peer_ip, cert_pem, bytes(writer.buffer)))
+
+        srv, _events, _certs = make_server(on_issued=on_issued)
+        token = await _token(srv)
+        assert reported == []  # a token alone is not a certificate
+        _w, status, _headers, body = await exchange(
+            srv, get(f"/auth/register/auth/{MAC}/{token}"), writer=writer
+        )
+        assert status == 200 and body["body"]["deviceCert"] == f"CERT-{MAC}"
+        assert reported == [(MAC, "10.0.0.5", f"CERT-{MAC}", b"")]
+
+    asyncio.run(go())
+
+
+def test_a_certificate_that_could_not_be_recorded_is_not_handed_out() -> None:
+    async def go() -> None:
+        async def on_issued(mac: str, peer_ip: str, cert_pem: str) -> None:
+            raise RuntimeError("cannot record")
+
+        srv, events, _certs = make_server(on_issued=on_issued)
+        token = await _token(srv)
+        writer, status, _headers, _body = await exchange(srv, get(f"/auth/register/auth/{MAC}/{token}"))
+        assert status == 500
+        assert b"CERT-" not in writer.buffer and b"KEY-" not in writer.buffer
+        assert "cert_issued" not in events.stages()
+
+    asyncio.run(go())
+
+
+def test_a_refused_mac_gets_neither_a_token_nor_a_certificate() -> None:
+    async def go() -> None:
+        refusal: list[Refusal | None] = [None]
+        asked: list[tuple[str, str]] = []
+
+        def may_issue(mac: str, peer_ip: str) -> Refusal | None:
+            asked.append((mac, peer_ip))
+            return refusal[0]
+
+        srv, events, certs = make_server(may_issue=may_issue)
+        token = await _token(srv)
+        refusal[0] = Refusal("other_purifier", "not this one")
+        for path in (f"/auth/register/token/{MAC}", f"/auth/register/auth/{MAC}/{token}"):
+            _w, status, _headers, body = await exchange(srv, get(path))
+            assert (status, body["headers"]["resultCode"], body["body"]) == (200, "F100", {})
+        assert asked == [(MAC, "10.0.0.5")] * 3
+        assert certs.minted == []
+        assert events.stages() == ["token", "other_purifier", "other_purifier"]
+        assert "not this one" in events.items[-1][1]
+
+        # A refusal does not use the token up
+        refusal[0] = None
+        _w, _status, _headers, body = await exchange(srv, get(f"/auth/register/auth/{MAC}/{token}"))
+        assert body["headers"]["resultCode"] == "S100"
+
+    asyncio.run(go())
+
+
+def test_a_second_request_during_key_generation_is_refused() -> None:
+    async def go() -> None:
+        first: dict[str, str] = {}
+        started, finish = threading.Event(), threading.Event()
+
+        def may_issue(mac: str, peer_ip: str) -> Refusal | None:
+            return Refusal("second_address", "taken") if first.get(mac, peer_ip) != peer_ip else None
+
+        srv, events, certs = make_server(may_issue=may_issue, on_minting=first.setdefault)
+        mint = certs.mint_device_credentials
+
+        def slow_mint(mac: str) -> tuple[str, str]:
+            started.set()
+            assert finish.wait(5)
+            return mint(mac)
+
+        certs.mint_device_credentials = slow_mint  # type: ignore[method-assign]
+        token = await _token(srv)
+        winner = asyncio.create_task(
+            srv._route_request(f"/auth/register/auth/{MAC}/{token}", "10.0.0.5")
+        )
+        await asyncio.to_thread(started.wait, 5)
+        for path in (f"/auth/register/token/{MAC}", f"/auth/register/auth/{MAC}/{token}"):
+            assert b"F100" in await srv._route_request(path, "10.0.0.6")
+        finish.set()
+        assert b"S100" in await winner
+        assert len(certs.minted) == 1
+        assert events.stages().count("second_address") == 2
+
+    asyncio.run(go())
+
+
+def test_a_request_with_a_wrong_token_does_not_reserve_the_mac() -> None:
+    async def go() -> None:
+        reserved: list[tuple[str, str]] = []
+        srv, _events, _certs = make_server(on_minting=lambda mac, ip: reserved.append((mac, ip)))
+        token = await _token(srv)
+        await srv._route_request(f"/auth/register/auth/{MAC}/WRONGTOKEN", "10.0.0.6")
+        assert reserved == []
+        await srv._route_request(f"/auth/register/auth/{MAC}/{token}", "10.0.0.5")
+        assert reserved == [(MAC, "10.0.0.5")]
+
+    asyncio.run(go())
+
+
+def test_a_certificate_that_is_no_longer_allowed_when_ready_is_not_sent() -> None:
+    async def go() -> None:
+        issued: list[str] = []
+        paired = False
+
+        async def on_issued(mac: str, peer_ip: str, cert_pem: str) -> None:
+            issued.append(mac)
+
+        srv, _events, certs = make_server(
+            may_issue=lambda _mac, _ip: Refusal("already_paired", "x") if paired else None,
+            on_issued=on_issued,
+        )
+        mint = certs.mint_device_credentials
+
+        def mint_while_it_connects(mac: str) -> tuple[str, str]:
+            nonlocal paired
+            paired = True  # it connected with the certificate from its earlier request
+            return mint(mac)
+
+        certs.mint_device_credentials = mint_while_it_connects  # type: ignore[method-assign]
+        token = await _token(srv)
+        reply = await srv._route_request(f"/auth/register/auth/{MAC}/{token}", "10.0.0.5")
+        assert b"F100" in reply and b"KEY-" not in reply
+        assert issued == []
+
+    asyncio.run(go())

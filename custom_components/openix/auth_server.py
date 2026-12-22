@@ -12,7 +12,7 @@ Assistant's own 25-year Openix Local Device CA.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 import functools
 import json
 import logging
@@ -21,7 +21,7 @@ import secrets
 import ssl
 import string
 import time
-from typing import Any
+from typing import Any, NamedTuple
 
 from .certs import OpenixCertStore
 from .const import DEFAULT_HANDSHAKE_TIMEOUT_S, SOCKET_CLOSE_TIMEOUT_S
@@ -43,6 +43,17 @@ _MAX_PENDING_TOKENS = 64  # LAN noise must not be able to grow the token table w
 AUTH_LIMITS = ListenerLimits(
     connections=32, connections_per_host=16, handshakes=16, handshakes_per_host=8
 )
+
+
+class Refusal(NamedTuple):
+    """Why a purifier may not have a certificate now.
+
+    `stage` is a short fixed id: the pairing helpers choose their message by it. `reason` ends
+    a sentence in the pairing log.
+    """
+
+    stage: str
+    reason: str
 
 
 def _printable(text: str, limit: int = 80) -> str:
@@ -68,6 +79,19 @@ def _http_json_response(status: int, reason: str, body: dict[str, Any]) -> bytes
     return headers + raw
 
 
+def _rejected_response() -> bytes:
+    """What Winix's own server answers for a purifier it does not know; the unit asks again."""
+    return _http_json_response(
+        200,
+        "OK",
+        {
+            "headers": {"resultCode": "F100", "resultMessage": "valid pairing info not found"},
+            "body": {},
+            "statusCode": 200,
+        },
+    )
+
+
 class OpenixAuthServer:
     """Temporary TLS 1.2 local /auth server started during purifier pairing."""
 
@@ -78,11 +102,27 @@ class OpenixAuthServer:
         bind_host: str = "0.0.0.0",
         port: int = 443,
         on_event: Callable[[str, str, dict[str, Any] | None], None] | None = None,
+        on_issued: Callable[[str, str, str], Awaitable[None]] | None = None,
+        may_issue: Callable[[str, str], Refusal | None] | None = None,
+        on_minting: Callable[[str, str], object] | None = None,
+        token_for: Callable[[str], str | None] | None = None,
     ) -> None:
         self._certs = cert_store
         self.bind_host = bind_host
         self.port = port
         self._on_event = on_event
+        # Awaited with (MAC, peer address, certificate PEM) before a certificate is sent. If it
+        # raises, the purifier gets an error instead of a certificate nobody knows about.
+        self._on_issued = on_issued
+        # Asked with (MAC, peer address) at both requests and again when the certificate is
+        # ready: why this MAC may not have one now, or None when it may
+        self._may_issue = may_issue
+        # Told (MAC, peer address) once the token is accepted and before the key is generated,
+        # which takes a while: from here on the MAC can be reserved for this address
+        self._on_minting = on_minting
+        # Asked with the MAC for the token it must get, or None for a random one. The purifier
+        # builds its device id from the token, so a known one has to get its old token again.
+        self._token_for = token_for
         self._server: asyncio.AbstractServer | None = None
         self._tokens: dict[str, tuple[str, float]] = {}  # mac_upper -> (token, expires_at)
         self._active_writers: set[asyncio.StreamWriter] = set()
@@ -238,6 +278,22 @@ class OpenixAuthServer:
             del self._tokens[min(self._tokens, key=lambda m: self._tokens[m][1])]
         self._tokens[mac_upper] = (token, now + _TOKEN_TTL_S)
 
+    def forget_mac(self, mac_upper: str) -> None:
+        """Drop a pending token: its purifier was removed and has to start over."""
+        self._tokens.pop(mac_upper, None)
+
+    def _refused(self, mac_upper: str, peer_ip: str) -> bool:
+        """Whether this MAC may not have a certificate now; logs why."""
+        refusal = self._may_issue(mac_upper, peer_ip) if self._may_issue is not None else None
+        if refusal is None:
+            return False
+        self._emit(
+            "warning",
+            f"Purifier {_format_mac(mac_upper)} ({peer_ip}) was not given a certificate: {refusal.reason}.",
+            {"stage": refusal.stage, "mac": mac_upper, "ip": peer_ip},
+        )
+        return True
+
     async def _route_request(self, path: str, peer_ip: str) -> bytes:
         now = time.monotonic()
 
@@ -245,6 +301,8 @@ class OpenixAuthServer:
         m_tok = _TOKEN_PATH_RE.match(path)
         if m_tok:
             mac_upper = m_tok.group(1).upper()
+            if self._refused(mac_upper, peer_ip):
+                return _rejected_response()
             # Repeat requests inside the token's lifetime get the same token with its original
             # expiry. Minting a fresh one each time let any LAN host invalidate the token a real
             # purifier was about to present, blocking its pairing for as long as it kept asking.
@@ -252,7 +310,9 @@ class OpenixAuthServer:
             if pending is not None and pending[1] >= now:
                 token = pending[0]
             else:
-                token = "".join(secrets.choice(_TOKEN_ALPHABET) for _ in range(10))
+                token = (self._token_for(mac_upper) if self._token_for is not None else None) or (
+                    "".join(secrets.choice(_TOKEN_ALPHABET) for _ in range(10))
+                )
                 self._remember_token(mac_upper, token, now)
             self._emit(
                 "info",
@@ -274,6 +334,8 @@ class OpenixAuthServer:
         if m_auth:
             mac_upper = m_auth.group(1).upper()
             supplied = m_auth.group(2)
+            if self._refused(mac_upper, peer_ip):
+                return _rejected_response()
             expected = self._tokens.get(mac_upper)
             if not expected or expected[1] < now or not secrets.compare_digest(expected[0], supplied):
                 self._emit(
@@ -281,26 +343,22 @@ class OpenixAuthServer:
                     f"Purifier {_format_mac(mac_upper)} ({peer_ip}) sent invalid or expired setup token.",
                     {"stage": "auth_rejected", "mac": mac_upper, "ip": peer_ip},
                 )
-                return _http_json_response(
-                    200,
-                    "OK",
-                    {
-                        "headers": {
-                            "resultCode": "F100",
-                            "resultMessage": "valid pairing info not found",
-                        },
-                        "body": {},
-                        "statusCode": 200,
-                    },
-                )
+                return _rejected_response()
 
             # One-time token consumed; mint 25-year local mTLS device cert + PKCS#1 private key
             del self._tokens[mac_upper]
+            if self._on_minting is not None:
+                self._on_minting(mac_upper, peer_ip)
             # RSA-2048 key generation takes 0.1-2+ s: never on the event loop (it would stall the
             # MQTT broker and every other purifier's handshake while a unit is pairing).
             device_cert_pem, private_key_pem = await asyncio.to_thread(
                 self._certs.mint_device_credentials, mac_upper
             )
+            # It may have connected meanwhile with the certificate from an earlier request
+            if self._refused(mac_upper, peer_ip):
+                return _rejected_response()
+            if self._on_issued is not None:
+                await self._on_issued(mac_upper, peer_ip, device_cert_pem)
             payload = {
                 "headers": {"resultCode": "S100", "resultMessage": "device Info generated"},
                 "body": {

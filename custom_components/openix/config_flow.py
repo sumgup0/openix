@@ -66,6 +66,7 @@ from .hub import (
     check_port_available,
     detect_local_ipv4,
     pick_free_port,
+    purifier_device_entry,
 )
 from .provisioning import pair_commands
 
@@ -788,7 +789,9 @@ class OpenixOptionsFlow(OptionsFlow):
         self._device_id: str | None = None
         self._last_name = ""
         self._name_retry = False
-        self._pairing_opened = False
+        self._window: object | None = None  # the pairing window this wizard opened last
+        self._refused_shown: set[str] = set()  # paired purifiers that asked in that window
+        self._pair_again_id: str | None = None  # set while pairing a known purifier again
 
     def _get_hub(self) -> OpenixHub | None:
         return _entry_hub(self.config_entry)
@@ -796,7 +799,13 @@ class OpenixOptionsFlow(OptionsFlow):
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Main Openix menu: pair a purifier, or pairing port and certificate status."""
+        """Main Openix menu: pair a purifier (again), or pairing port and certificate status."""
+        hub = self._get_hub()
+        if hub is not None and hub.pair_again_ids():
+            return self.async_show_menu(
+                step_id="init",
+                menu_options=["pair_purifier", "pair_again", "hub_settings"],
+            )
         return self.async_show_menu(
             step_id="init",
             menu_options=["pair_purifier", "hub_settings"],
@@ -807,7 +816,12 @@ class OpenixOptionsFlow(OptionsFlow):
     #   pair_purifier  (progress, moves on by itself)  -> name_purifier -> pair_next (menu)
     #        ^  (or an error form if the window cannot open)      |            |-> pair_purifier
     #        |                                                    |            `-> pair_finish
-    #        `-- pairing_timed_out (menu: try again / close) <----'
+    #        |-- pairing_timed_out (menu: try again / close) <----|
+    #        `-- paired_purifier_asked (menu; its window may still be open) <--'
+    #
+    #   pair_again (choose one; skipped if there is only one) -> wait_pair_again (progress)
+    #        ^                                                      |-> pairing_timed_out
+    #        `------------------------------------------------------`-> pair_again_done (menu)
 
     @callback
     def async_remove(self) -> None:
@@ -816,7 +830,7 @@ class OpenixOptionsFlow(OptionsFlow):
             self._wait_task.cancel()
             self._wait_task = None
         hub = self._get_hub()
-        if self._pairing_opened and hub is not None and hub.pairing_active:
+        if hub is not None and hub.is_open_window(self._window):
             self.hass.async_create_task(hub.async_stop_pairing())
 
     def _progress_placeholders(self) -> dict[str, str]:
@@ -828,6 +842,95 @@ class OpenixOptionsFlow(OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Open (or extend) the pairing window and show progress until a purifier pairs."""
+        self._pair_again_id = None
+        failed = await self._async_open_window("pair_purifier")
+        if failed is not None:
+            return failed
+        if self._wait_task is not None and not self._wait_task.done():
+            return self.async_show_progress(
+                step_id="pair_purifier",
+                progress_action="wait_for_purifier",
+                progress_task=self._wait_task,
+                description_placeholders=self._progress_placeholders(),
+            )
+        return self._waiting_done("name_purifier")
+
+    async def async_step_pair_again(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Choose the purifier to pair again. Nothing to choose when there is only one."""
+        hub = self._get_hub()
+        if hub is None:
+            return self.async_abort(reason="hub_not_running")
+        device_ids = hub.pair_again_ids()
+        if not device_ids:
+            return self.async_abort(reason="nothing_to_pair_again")
+        if user_input is not None:
+            self._pair_again_id = str(user_input["purifier"])
+            return await self.async_step_wait_pair_again()
+        if len(device_ids) == 1:
+            self._pair_again_id = device_ids[0]
+            return await self.async_step_wait_pair_again()
+
+        labels = {device_id: self._purifier_label(device_id) for device_id in device_ids}
+        ordered = sorted(device_ids, key=lambda device_id: labels[device_id].casefold())
+        choices = [SelectOptionDict(value=one, label=labels[one]) for one in ordered]
+        return self.async_show_form(
+            step_id="pair_again",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("purifier"): SelectSelector(
+                        SelectSelectorConfig(options=choices, mode=SelectSelectorMode.LIST)
+                    )
+                }
+            ),
+        )
+
+    async def async_step_wait_pair_again(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Open a window for the chosen purifier only and wait until it uses its new certificate."""
+        failed = await self._async_open_window("wait_pair_again")
+        if failed is not None:
+            return failed
+        if self._wait_task is not None and not self._wait_task.done():
+            return self.async_show_progress(
+                step_id="wait_pair_again",
+                progress_action="wait_for_purifier_again",
+                progress_task=self._wait_task,
+                description_placeholders={
+                    **self._progress_placeholders(),
+                    "name": self._purifier_label(self._pair_again_id or ""),
+                },
+            )
+        return self._waiting_done("pair_again_done")
+
+    async def async_step_pair_again_done(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Paired again: it keeps its name and room, so there is nothing more to ask."""
+        hub = self._get_hub()
+        if hub is None or not self._device_id:
+            return self.async_abort(reason="hub_not_running")
+        placeholders = {"name": self._purifier_name(self._device_id)}
+        if len(hub.pair_again_ids()) > 1:
+            # A changed hostname or MQTT port means pairing every purifier again
+            return self.async_show_menu(
+                step_id="pair_again_done",
+                menu_options=["pair_again", "pair_finish"],
+                description_placeholders=placeholders,
+            )
+        return self.async_show_menu(
+            step_id="pair_again_done",
+            menu_options=["pair_finish"],
+            description_placeholders=placeholders,
+        )
+
+    async def _async_open_window(self, step_id: str) -> ConfigFlowResult | None:
+        """Open the pairing window and start waiting, unless already waiting.
+
+        Returns what to show instead when that is not possible, else None.
+        """
         hub = self._get_hub()
         if hub is None:
             return self.async_abort(reason="hub_not_running")
@@ -835,9 +938,15 @@ class OpenixOptionsFlow(OptionsFlow):
         if self._wait_task is None:
             error = ""
             error_detail = ""
+            previous = self._window
             try:
-                await hub.async_start_pairing()  # opens the window, or extends a running one
-                self._pairing_opened = True
+                if self._pair_again_id is None:
+                    # Opens the window, or extends a running one
+                    self._window = await hub.async_start_pairing()
+                else:
+                    self._window = await hub.async_start_pairing(pair_again_id=self._pair_again_id)
+                if self._window is not previous:
+                    self._refused_shown.clear()
             except OSError as err:
                 error, error_detail = "auth_port_busy", str(err)
             except Exception as err:  # noqa: BLE001
@@ -845,33 +954,35 @@ class OpenixOptionsFlow(OptionsFlow):
                 _LOGGER.exception("Could not open the Openix pairing window")
             if error:
                 return self.async_show_form(
-                    step_id="pair_purifier",
+                    step_id=step_id,
                     data_schema=vol.Schema({}),
                     errors={"base": error},
                     description_placeholders={"error_detail": error_detail or "None"},
                 )
             # A background task: a dialog left open must not hold up Home Assistant's shutdown
             self._wait_task = self.hass.async_create_background_task(
-                hub.async_wait_for_pairing(tuple(self._handled)),
+                # A purifier named earlier in this wizard may be the one to pair again now
+                hub.async_wait_for_pairing(
+                    tuple(self._handled) if self._pair_again_id is None else (),
+                    refused_seen=tuple(self._refused_shown),
+                ),
                 "openix_wait_for_pairing",
+                # Not done before the progress screen is shown: Home Assistant would hand the menu
+                # choice that led here to the naming step, which would take it for the form
+                eager_start=False,
             )
+        return None
 
-        if not self._wait_task.done():
-            return self.async_show_progress(
-                step_id="pair_purifier",
-                progress_action="wait_for_purifier",
-                progress_task=self._wait_task,
-                description_placeholders=self._progress_placeholders(),
-            )
-
+    def _waiting_done(self, next_step_id: str) -> ConfigFlowResult:
+        """The wait is over: go on with the purifier that connected, or say that none did."""
         task, self._wait_task = self._wait_task, None
         try:
-            self._device_id = task.result()
+            self._device_id = task.result() if task is not None else None
         except (asyncio.CancelledError, Exception):  # noqa: BLE001
             self._device_id = None
         self._name_retry = False
         return self.async_show_progress_done(
-            next_step_id="name_purifier" if self._device_id else "pairing_timed_out"
+            next_step_id=next_step_id if self._device_id else "pairing_timed_out"
         )
 
     async def async_step_name_purifier(
@@ -910,22 +1021,22 @@ class OpenixOptionsFlow(OptionsFlow):
             description_placeholders={"short_id": short},
         )
 
+    def _purifier_name(self, device_id: str) -> str:
+        entry = purifier_device_entry(self.hass, device_id)
+        return (entry and (entry.name_by_user or entry.name)) or device_id
+
+    def _purifier_label(self, device_id: str) -> str:
+        """Name plus the last four characters of the MAC, so equal names stay distinguishable."""
+        hub = self._get_hub()
+        dev = hub.devices.get(device_id) if hub is not None else None
+        short = dev.short_id if dev is not None else device_id[-4:].upper()
+        return f"{self._purifier_name(device_id)} ({short})"
+
     async def _async_name_device(self, device_id: str, name: str, area_id: str | None) -> bool:
         """Set the user-chosen name/area on the device. Its registry entry appears a moment late."""
         registry = dr.async_get(self.hass)
         for attempt in range(7):  # about 3 seconds
-            # `async_get_device` is deprecated (identifiers are only unique per config entry)
-            entry = next(
-                (
-                    device
-                    for config_entry in self.hass.config_entries.async_entries(DOMAIN)
-                    for device in dr.async_entries_for_config_entry(
-                        registry, config_entry.entry_id
-                    )
-                    if (DOMAIN, device_id) in device.identifiers
-                ),
-                None,
-            )
+            entry = purifier_device_entry(self.hass, device_id)
             if entry is not None:
                 changes: dict[str, Any] = {"name_by_user": name}
                 if area_id:
@@ -939,17 +1050,57 @@ class OpenixOptionsFlow(OptionsFlow):
     async def async_step_pair_next(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """After naming: pair another purifier or finish."""
+        """After naming: pair another purifier or finish.
+
+        Lists everything that joined in this window, so a purifier nobody asked for is noticed.
+        """
+        hub = self._get_hub()
+        joined = hub.get_pairing_snapshot()["newly_paired"] if hub is not None else []
         return self.async_show_menu(
             step_id="pair_next",
             menu_options=["pair_purifier", "pair_finish"],
-            description_placeholders={"name": self._last_name},
+            description_placeholders={
+                "name": self._last_name,
+                "joined": ", ".join(self._purifier_label(one) for one in joined) or self._last_name,
+            },
+        )
+
+    async def async_step_paired_purifier_asked(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """A purifier that is already paired asked for a certificate and was refused.
+
+        Usually the user ran the helper for it. It is offline from then on and gives up asking
+        after about two minutes (C545, 2026-12-22), so this is shown at once. Any device can
+        cause it too, so nothing is done about it: the window stays open for new purifiers, and
+        each purifier interrupts the wait only once per window.
+        """
+        hub = self._get_hub()
+        refused = hub.refused_known if hub is not None else {}
+        self._refused_shown.update(refused)
+        return self.async_show_menu(
+            step_id="paired_purifier_asked",
+            menu_options=["pair_again", "pair_purifier", "pair_finish"],
+            description_placeholders={
+                "purifiers": ", ".join(
+                    f"{self._purifier_label(device_id)} at {address}"
+                    for device_id, address in refused.items()
+                )
+            },
         )
 
     async def async_step_pairing_timed_out(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """The window closed before a purifier paired."""
+        """No purifier paired: the window closed, or a paired one asked for a certificate."""
+        if self._pair_again_id is not None:
+            return self.async_show_menu(
+                step_id="pairing_timed_out",
+                menu_options=["pair_again", "pair_finish"],
+            )
+        hub = self._get_hub()
+        if hub is not None and hub.refused_known:
+            return await self.async_step_paired_purifier_asked()
         return self.async_show_menu(
             step_id="pairing_timed_out",
             menu_options=["pair_purifier", "pair_finish"],
@@ -958,9 +1109,9 @@ class OpenixOptionsFlow(OptionsFlow):
     async def async_step_pair_finish(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Close the pairing window and end the wizard."""
+        """Close the pairing window, unless another one took its place, and end the wizard."""
         hub = self._get_hub()
-        if hub is not None:
+        if hub is not None and hub.is_open_window(self._window):
             await hub.async_stop_pairing()
         return self.async_abort(reason="pairing_complete")
 
