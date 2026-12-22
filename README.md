@@ -32,7 +32,7 @@
 - **Zero External Dependencies:** Pure-Python in-process TLS 1.2 mTLS MQTT 3.1.1 broker and on-demand local `/auth` server (`requirements: []` in `manifest.json`).
 - **Low-Latency Local Push & Outage Resilience:** Measured ~100 ms command-to-confirmation round-trip over local mTLS, instant state restoration across Home Assistant restarts (even on `A100`-only reconnects), offline-first broker startup, OS TCP keepalive dead-socket detection, and optional automatic power-outage resume.
 - **No Flapping:** A change that needs several steps on the purifier (power on → Manual → High) reaches Home Assistant as **one** state update, and a purifier that drops off for a moment (Wi-Fi blip, certificate renewal, Home Assistant restart) keeps its last state for up to 90 seconds instead of flipping to `unavailable`. Dashboards and Apple Home tiles stay steady.
-- **Multi-Unit Hub:** Run 1, 3, or more C545 purifiers on one Home Assistant hub — each authenticated with its own 25-year local mTLS client certificate.
+- **Multi-Unit Hub:** Run 1, 3, or more C545 purifiers on one Home Assistant hub — each authenticated with its own 25-year local mTLS client certificate. Openix remembers which certificate belongs to which purifier and refuses any other.
 - **Three Flexible Certificate & Domain Options:**
   1. **Quick Setup (Zero AWS / Zero Domain):** Free automatic subdomain via the stateless Openix certificate relay (`https://openix.15ch.uk`). Your private key is generated and kept **strictly inside your Home Assistant** — it never leaves your network.
   2. **Your Own Domain (Automatic AWS ACM Public ACME):** Bring your own domain and free AWS ACM Public ACME endpoint. Openix mints and auto-renews certificates every 30 days inside Home Assistant.
@@ -109,8 +109,8 @@ Openix solves this cleanly:
 
 ### Changing settings later
 
-- **Configure** (options): pair a new purifier; change the pairing port; renew the hub certificate now; see the certificate's expiry.
-- **Reconfigure** (⋮ menu on the Openix entry): change the certificate mode, the hostname or the MQTT port. Changing the hostname or the MQTT port means pairing every purifier again, because each purifier stores both.
+- **Configure** (options): pair a new purifier; re-pair one you already have; change the pairing port; renew the hub certificate now; see the certificate's expiry.
+- **Reconfigure** (⋮ menu on the Openix entry): change the certificate mode, the hostname or the MQTT port. Changing the hostname or the MQTT port means re-pairing every purifier (**Configure -> Re-pair a Purifier**), because each purifier stores both.
 
 ---
 
@@ -346,6 +346,7 @@ In both deployments, each client's subdomain (`u-<sha256(pubkey)[:n]>.<base_doma
 - [Public Integration & Firmware Assessment](docs/public-integration-and-firmware.md) — Architecture rationale, AWS ACM Public ACME notes, and custom firmware feasibility
 - [Research Log](docs/research.md) — Hardware recon and verification experiments
 - [Operations Guide](docs/operations.md) — Certificate lifecycle, troubleshooting, and recovery
+- [Cryptography Inventory](CRYPTO.md) - What is encrypted and signed with what, and the known weak spots
 
 Run the automated test suite locally:
 
