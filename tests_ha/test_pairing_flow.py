@@ -20,8 +20,8 @@ from custom_components.openix.hub import OpenixHub
 
 from openix_harness import FakePurifier, Pki, wait_for
 
-NEW_MAC, NEW_ID = "112233445566", "112233445566_new"
-NEXT_MAC, NEXT_ID = "665544332211", "665544332211_next"
+NEW_MAC, NEW_ID = "112233445566", "112233445566_NEW0000001"
+NEXT_MAC, NEXT_ID = "665544332211", "665544332211_NEXT000001"
 
 
 @pytest.fixture

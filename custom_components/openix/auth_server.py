@@ -105,6 +105,7 @@ class OpenixAuthServer:
         on_issued: Callable[[str, str, str], Awaitable[None]] | None = None,
         may_issue: Callable[[str, str], Refusal | None] | None = None,
         on_minting: Callable[[str, str], object] | None = None,
+        token_for: Callable[[str], str | None] | None = None,
     ) -> None:
         self._certs = cert_store
         self.bind_host = bind_host
@@ -119,6 +120,9 @@ class OpenixAuthServer:
         # Told (MAC, peer address) once the token is accepted and before the key is generated,
         # which takes a while: from here on the MAC can be reserved for this address
         self._on_minting = on_minting
+        # Asked with the MAC for the token it must get, or None for a random one. The purifier
+        # builds its device id from the token, so a known one has to get its old token again.
+        self._token_for = token_for
         self._server: asyncio.AbstractServer | None = None
         self._tokens: dict[str, tuple[str, float]] = {}  # mac_upper -> (token, expires_at)
         self._active_writers: set[asyncio.StreamWriter] = set()
@@ -306,7 +310,9 @@ class OpenixAuthServer:
             if pending is not None and pending[1] >= now:
                 token = pending[0]
             else:
-                token = "".join(secrets.choice(_TOKEN_ALPHABET) for _ in range(10))
+                token = (self._token_for(mac_upper) if self._token_for is not None else None) or (
+                    "".join(secrets.choice(_TOKEN_ALPHABET) for _ in range(10))
+                )
                 self._remember_token(mac_upper, token, now)
             self._emit(
                 "info",

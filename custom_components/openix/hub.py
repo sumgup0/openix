@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Collection
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import logging
+import re
 import secrets
 import socket
 import ssl
@@ -83,6 +84,9 @@ _COMMAND_ERROR_KEYS = {
 _RECORD_VERSION = 2
 
 
+_TOKEN_RE = re.compile(r"[A-Za-z0-9]{10}")
+
+
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -90,6 +94,16 @@ def _utc_now() -> str:
 def _normalize_mac(value: str) -> str:
     """Bare upper-case hex, so `84:72:07:AA:BB:CC` and `847207aabbcc` compare equal."""
     return "".join(ch for ch in value if ch.isalnum()).upper()
+
+
+def _token_in_id(device_id: str, mac: str) -> str | None:
+    """The setup token a purifier built its id from at its last pairing, or None.
+
+    An id is the MAC, an underscore and that token. Seen on a C545 on 2026-12-21: pairing it
+    again changed only the last part, which has the length and alphabet of our tokens.
+    """
+    prefix, _, token = device_id.partition("_")
+    return token if prefix.upper() == mac and _TOKEN_RE.fullmatch(token) else None
 
 
 def purifier_device_entry(hass: HomeAssistant, device_id: str) -> dr.DeviceEntry | None:
@@ -351,6 +365,7 @@ class OpenixHub:
             on_event=self._record_pairing_event,
             on_issued=self._async_on_certificate_issued,
             may_issue=self._issue_refusal,
+            token_for=self._setup_token,
             on_minting=lambda mac, peer_ip: self._ledger.claim(_normalize_mac(mac), peer_ip),
         )
         self._ledger = CertificateLedger()
@@ -711,25 +726,54 @@ class OpenixHub:
             async_update_second_address_issue(self.hass, self._contested)
             return Refusal("second_address", f"{holder} already asked for the same purifier")
 
-        known = next(
-            (dev for dev in self.devices.values() if _normalize_mac(dev.mac_hint) == mac), None
-        )
-        if known is not None and self._ledger.paired_now(known.device_id, mac):
+        known = self._id_in_use(mac)
+        if known is not None and self._ledger.paired_now(known, mac):
             return Refusal("already_paired", "it was already paired while this window was open")
         if self._pair_again_id is None:
             if known is None:
                 return None
-            self.refused_known[known.device_id] = peer_ip
+            self.refused_known[known] = peer_ip
             return Refusal(
                 "already_paired", "it is already paired; to pair it again, use Re-pair a Purifier"
             )
-        if known is not None and known.device_id == self._pair_again_id:
+        if known is not None and known == self._pair_again_id:
             return None
         return Refusal("other_purifier", "this window is open for pairing another purifier again")
 
+    def _id_in_use(self, mac: str) -> str | None:
+        """The device id the purifier with this MAC goes by, or None when there is none.
+
+        One paired twice with an older version has two ids here; it uses only the later one.
+        """
+        ids = [
+            dev.device_id for dev in self.devices.values() if _normalize_mac(dev.mac_hint) == mac
+        ]
+        return max(
+            reversed(ids),  # the later one, if nothing else tells them apart
+            key=lambda one: (self.devices[one].connected, self._ledger.pin(one) is not None),
+            default=None,
+        )
+
+    def _setup_token(self, mac: str) -> str | None:
+        """The token that makes the purifier being paired again come back with the same id."""
+        mac = _normalize_mac(mac)
+        if self._pair_again_id is None or self._id_in_use(mac) != self._pair_again_id:
+            return None
+        return _token_in_id(self._pair_again_id, mac)
+
     def pair_again_ids(self) -> list[str]:
-        """Purifiers that can be paired again (their MAC decides who may have a certificate)."""
-        return [dev.device_id for dev in self.devices.values() if _normalize_mac(dev.mac_hint)]
+        """Purifiers that can be paired again.
+
+        Their MAC decides who may have a certificate, and it must be possible to give them the
+        same id again: under any other one they would be refused, and stay locked out.
+        """
+        return [
+            dev.device_id
+            for dev in self.devices.values()
+            if (mac := _normalize_mac(dev.mac_hint))
+            and self._id_in_use(mac) == dev.device_id
+            and _token_in_id(dev.device_id, mac)
+        ]
 
     async def async_start_pairing(
         self, timeout_s: int = DEFAULT_PAIRING_TIMEOUT_S, *, pair_again_id: str | None = None
@@ -743,6 +787,9 @@ class OpenixHub:
         Returns a marker for this window (the same one when it was extended), so that whoever
         opened it does not close a later one: see `is_open_window`.
         """
+        chosen = self.devices.get(pair_again_id) if pair_again_id is not None else None
+        if chosen is not None:
+            pair_again_id = self._id_in_use(_normalize_mac(chosen.mac_hint))
         if pair_again_id is not None and pair_again_id not in self.pair_again_ids():
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="cannot_pair_again"

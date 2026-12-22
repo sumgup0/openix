@@ -415,7 +415,7 @@
       "message": "Pairing could not be started: {error}"
     },
     "cannot_pair_again": {
-      "message": "This purifier cannot be paired again, because Openix does not know it or has no MAC address for it. Delete it and pair it as a new purifier."
+      "message": "This purifier cannot be paired again, because Openix does not know it, has no MAC address for it, or cannot give it the same id again. Delete it and pair it as a new purifier."
     },
     "certificate_renewal_failed": {
       "message": "The broker certificate could not be renewed: {error}"

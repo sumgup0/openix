@@ -176,11 +176,11 @@ async def async_remove_config_entry_device(
     that should not be there could not be removed for as long as it stays connected.
     """
     hub = entry.runtime_data
-    device_id = next(
-        (ident for domain, ident in device_entry.identifiers if domain == DOMAIN), None
-    )
-    if device_id is not None:
-        await hub.async_forget_device(device_id)
+    # All of them: one paired twice with an older version has two, and whichever stayed behind
+    # would bring the device back
+    for domain, device_id in device_entry.identifiers:
+        if domain == DOMAIN:
+            await hub.async_forget_device(device_id)
     return True
 
 

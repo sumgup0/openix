@@ -8,9 +8,10 @@ from typing import Any
 import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
 from openix_harness import DEVICE_ID, MAC, FakePurifier, Pki, wait_for
 
-from custom_components.openix import hub as hub_module
+from custom_components.openix import async_remove_config_entry_device, hub as hub_module
 from custom_components.openix.const import STATE_STORAGE_KEY
 from custom_components.openix.hub import OpenixHub
 
@@ -217,9 +218,113 @@ async def test_only_a_known_purifier_with_a_recorded_mac_can_be_paired_again(
     hass: HomeAssistant, hub: OpenixHub, paired: FakePurifier
 ) -> None:
     hub.seed_device("no_mac")
+    # It could not be given back this id, and Openix would refuse it under another one
+    hub.seed_device("other_shape", mac_hint=OTHER_MAC)
     assert hub.pair_again_ids() == [DEVICE_ID]
-    for device_id in ("no_mac", "nobody"):
+    for device_id in ("no_mac", "other_shape", "nobody"):
         with pytest.raises(HomeAssistantError) as err:
             await hub.async_start_pairing(pair_again_id=device_id)
         assert err.value.translation_key == "cannot_pair_again"
         assert not hub.pairing_active
+
+
+async def test_every_certificate_of_a_re_pair_leads_back_to_the_same_device_id(
+    hass: HomeAssistant, hub: OpenixHub, paired: FakePurifier
+) -> None:
+    entities = {state.entity_id for state in hass.states.async_all()}
+    await hub.async_start_pairing(pair_again_id=DEVICE_ID)
+    for _attempt in range(2):  # the first reply may get lost
+        await paired.provision(hub.auth_port)
+        assert paired.device_id == DEVICE_ID
+    await paired.drop()
+    await paired.connect()
+    await wait_for(lambda: hub.get_pairing_snapshot()["newly_paired"] == [DEVICE_ID])
+    await hub.async_stop_pairing()
+    await hass.async_block_till_done()
+    assert list(hub.devices) == [DEVICE_ID]
+    assert {state.entity_id for state in hass.states.async_all()} == entities
+
+
+async def test_only_the_purifier_being_re_paired_gets_a_token_that_can_be_known_beforehand(
+    hass: HomeAssistant, hub: OpenixHub, paired: FakePurifier, stranger: FakePurifier
+) -> None:
+    async def token(unit: FakePurifier) -> str:
+        reply = await unit._auth_get(hub.auth_port, f"/auth/register/token/{unit.mac}")
+        return str(reply["body"]["token"])
+
+    old = DEVICE_ID.partition("_")[2]
+    await hub.async_start_pairing(pair_again_id=DEVICE_ID)
+    assert await token(paired) == old
+    await hub.async_forget_device(DEVICE_ID)
+    await hub.async_start_pairing()
+    assert await token(paired) != old  # deleted, so it starts over as a new one
+    assert len(await token(stranger)) == 10
+    await hub.async_stop_pairing()
+
+
+# --- paired twice with a version that did not give the id back --------------------------------
+
+LATER_ID = f"{MAC}_LATER00001"
+
+
+@pytest.fixture
+async def with_two_ids(hub: OpenixHub, paired: FakePurifier) -> FakePurifier:
+    """The unit now connects under a second id; the first one stays behind, unused."""
+    await paired.drop()
+    await wait_for(lambda: not hub.devices[DEVICE_ID].connected)
+    hub._ledger.forget(DEVICE_ID, MAC)  # that version recorded no certificates
+    hub._on_device_new(hub.seed_device(LATER_ID, mac_hint=MAC))
+    paired.device_id = LATER_ID
+    await paired.connect()
+    await wait_for(lambda: hub.devices[LATER_ID].connected)
+    return paired
+
+
+@pytest.mark.parametrize("chosen", [DEVICE_ID, LATER_ID])
+async def test_a_purifier_with_two_ids_is_re_paired_under_the_one_it_uses(
+    hass: HomeAssistant, hub: OpenixHub, with_two_ids: FakePurifier, chosen: str
+) -> None:
+    assert hub.pair_again_ids() == [LATER_ID]
+    await hub.async_start_pairing(pair_again_id=chosen)
+    await with_two_ids.provision(hub.auth_port)
+    assert with_two_ids.device_id == LATER_ID
+    await with_two_ids.drop()
+    await with_two_ids.connect()
+    await wait_for(lambda: hub.get_pairing_snapshot()["newly_paired"] == [LATER_ID])
+    await hub.async_stop_pairing()
+
+
+async def test_the_id_in_use_is_still_known_after_a_restart_while_the_purifier_is_off(
+    hass: HomeAssistant, config_entry, hub: OpenixHub, with_two_ids: FakePurifier
+) -> None:
+    await with_two_ids.report(A02="1")
+    await with_two_ids.drop()
+    assert await hass.config_entries.async_reload(config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert config_entry.runtime_data.pair_again_ids() == [LATER_ID]
+
+
+async def test_deleting_a_purifier_forgets_every_id_it_has(
+    hass: HomeAssistant, hass_storage, config_entry, hub: OpenixHub, with_two_ids: FakePurifier
+) -> None:
+    await hass.async_block_till_done()
+    registry = dr.async_get(hass)
+    (device,) = dr.async_entries_for_config_entry(registry, config_entry.entry_id)
+    assert {ident for _domain, ident in device.identifiers} == {DEVICE_ID, LATER_ID}
+    assert await async_remove_config_entry_device(hass, config_entry, device)
+    assert not hub.devices
+    assert hass_storage[STATE_STORAGE_KEY]["data"]["devices"] == {}
+
+
+async def test_of_two_ids_the_connected_one_counts_then_the_recorded_one_then_the_later_one(
+    hass: HomeAssistant, hub: OpenixHub
+) -> None:
+    first, later = f"{OTHER_MAC}_FIRST00001", f"{OTHER_MAC}_LATER00001"
+    for device_id in (first, later):
+        hub.seed_device(device_id, mac_hint=OTHER_MAC)
+    assert hub.pair_again_ids() == [later]
+    hub._ledger.bind(first, OTHER_MAC, "a" * 96, "2026-12-21T00:00:00+00:00")
+    assert hub.pair_again_ids() == [first]
+    hub.devices[later].connected = True
+    assert hub.pair_again_ids() == [later]
+    hub.devices[later].connected = False
