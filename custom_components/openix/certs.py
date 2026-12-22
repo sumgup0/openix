@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import hashlib
 import logging
 import os
 from pathlib import Path
@@ -110,6 +111,15 @@ def _generate_local_device_ca() -> tuple[str, str]:
         ca_cert.public_bytes(serialization.Encoding.PEM).decode("ascii"),
         dump_private_key_pem(ca_key),
     )
+
+
+# Stored next to every fingerprint, so a later version can tell which hash made it
+FINGERPRINT_ALG = "sha384"
+
+
+def certificate_fingerprint(cert_der: bytes) -> str:
+    """Identify one certificate: SHA-384 over its whole DER encoding, in lower-case hex."""
+    return hashlib.sha384(cert_der).hexdigest()
 
 
 def mint_purifier_credentials(
