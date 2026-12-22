@@ -418,6 +418,30 @@ def test_auth_requests_give_their_slots_back(pki: Pki) -> None:
     asyncio.run(go())
 
 
+def test_an_answered_auth_client_that_never_closes_gives_its_slot_back(
+    pki: Pki, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(auth_mod, "SOCKET_CLOSE_TIMEOUT_S", 0.3)
+
+    def ask_and_hold(port: int) -> ssl.SSLSocket:
+        # A blocking socket: an asyncio client would answer the TLS shutdown by itself
+        raw = socket.create_connection(("127.0.0.1", port), timeout=5)
+        client = pki.client_ctx.wrap_socket(raw, server_hostname="localhost")
+        client.sendall(b"GET /auth/register/token/AABBCC112233 HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        assert client.recv(4096).startswith(b"HTTP/1.1 200")
+        return client
+
+    async def go() -> None:
+        async with auth(pki) as net:
+            client = await asyncio.to_thread(ask_and_hold, net.port)
+            try:
+                await settle(lambda: not net.server._gate._slots)
+            finally:
+                client.close()
+
+    asyncio.run(go())
+
+
 # ------------------------------------------------------------------ logging
 
 
