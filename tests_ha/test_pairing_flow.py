@@ -176,13 +176,14 @@ async def test_expired_window_shows_timed_out_menu_and_try_again_reopens_it(
 ) -> None:
     original = OpenixHub.async_start_pairing
 
-    async def _short_window(self: OpenixHub, timeout_s: int = 0) -> None:
-        await original(self, 0.5)
+    async def _short_window(self: OpenixHub, timeout_s: int = 0) -> object:
+        return await original(self, 0.5)
 
     monkeypatch.setattr(OpenixHub, "async_start_pairing", _short_window)
 
     flow_id, result = await wizard()
     assert result["type"] is FlowResultType.SHOW_PROGRESS
+    assert hub.is_open_window(options._progress[flow_id]._window)
     await wait_for(lambda: not hub.pairing_active, message="window to expire")
 
     result = await _advance(hass, flow_id)
@@ -320,12 +321,13 @@ async def test_a_re_pair_that_times_out_can_be_tried_again_for_the_same_purifier
     await _pair_new(hub, hass, new_unit)
     original = OpenixHub.async_start_pairing
 
-    async def _short_window(self: OpenixHub, *, pair_again_id: str | None = None) -> None:
-        await original(self, 0.3, pair_again_id=pair_again_id)
+    async def _short_window(self: OpenixHub, *, pair_again_id: str | None = None) -> object:
+        return await original(self, 0.3, pair_again_id=pair_again_id)
 
     monkeypatch.setattr(OpenixHub, "async_start_pairing", _short_window)
     menu = await _menu(options, config_entry)
     await _select(options, menu["flow_id"], "pair_again")
+    assert hub.is_open_window(options._progress[menu["flow_id"]]._window)
     await wait_for(lambda: not hub.pairing_active, message="window to expire")
     result = await _advance(hass, menu["flow_id"])
     assert result["step_id"] == "pairing_timed_out"
@@ -527,6 +529,97 @@ async def test_re_pairing_from_the_already_paired_screen_replaces_the_window_tha
     options.async_abort(flow_id)
 
 
+async def test_a_window_that_closes_after_the_refusal_was_shown_says_that_it_closed(
+    hass: HomeAssistant, hub, wizard, options, new_unit, monkeypatch
+) -> None:
+    await _pair_new(hub, hass, new_unit)
+    original = OpenixHub.async_start_pairing
+
+    async def _short_window(self: OpenixHub, timeout_s: int = 0) -> object:
+        return await original(self, 1.0)
+
+    monkeypatch.setattr(OpenixHub, "async_start_pairing", _short_window)
+    flow_id, _result = await wizard()
+    await _ask_and_be_refused(new_unit, hub)
+    result = await _advance(hass, flow_id)
+    assert result["step_id"] == "paired_purifier_asked"
+
+    # The user keeps waiting for a new purifier, and none comes
+    result = await _select(options, flow_id, "pair_purifier")
+    assert result["type"] is FlowResultType.SHOW_PROGRESS
+    await wait_for(lambda: not hub.pairing_active, message="window to expire")
+    result = await _advance(hass, flow_id)
+    assert result["type"] is FlowResultType.MENU
+    assert result["step_id"] == "pairing_timed_out"
+    assert set(result["menu_options"]) == {"pair_purifier", "pair_finish"}
+    options.async_abort(flow_id)
+
+
+THIRD_MAC = "AABBCCDDEEFF"
+THIRD_ID = f"{THIRD_MAC}_THIRD00001"  # re-pairable, but it never asks in these tests
+
+
+async def test_re_pair_from_the_already_paired_screen_takes_the_purifier_that_asked(
+    hass: HomeAssistant, hub, wizard, options, new_unit
+) -> None:
+    await _pair_new(hub, hass, new_unit)
+    hub.seed_device(THIRD_ID, mac_hint=THIRD_MAC)
+    assert sorted(hub.pair_again_ids()) == sorted([NEW_ID, THIRD_ID])
+    flow_id, _result = await wizard()
+    await _ask_and_be_refused(new_unit, hub)
+    result = await _advance(hass, flow_id)
+    assert result["step_id"] == "paired_purifier_asked"
+    assert "pair_again" in result["menu_options"]
+
+    result = await _select(options, flow_id, "pair_again")
+    assert result["type"] is FlowResultType.SHOW_PROGRESS
+    assert result["progress_action"] == "wait_for_purifier_again"
+    assert hub._pair_again_id == NEW_ID
+    options.async_abort(flow_id)
+
+
+async def test_re_pair_from_the_already_paired_screen_offers_only_the_purifiers_that_asked(
+    hass: HomeAssistant, hub, wizard, options, new_unit, next_unit
+) -> None:
+    await _pair_new(hub, hass, new_unit, next_unit)
+    hub.seed_device(THIRD_ID, mac_hint=THIRD_MAC)
+    flow_id, _result = await wizard()
+    await _ask_and_be_refused(new_unit, hub)
+    await _advance(hass, flow_id)
+    await _select(options, flow_id, "pair_purifier")
+    await _ask_and_be_refused(next_unit, hub)
+    result = await _advance(hass, flow_id)
+    assert result["step_id"] == "paired_purifier_asked"
+
+    result = await _select(options, flow_id, "pair_again")
+    assert result["type"] is FlowResultType.FORM and result["step_id"] == "pair_again"
+    (key,) = result["data_schema"].schema
+    choices = result["data_schema"].schema[key].config["options"]
+    assert [choice["value"] for choice in choices] == [NEXT_ID, NEW_ID]
+    options.async_abort(flow_id)
+
+
+async def test_a_refused_purifier_that_cannot_be_re_paired_is_not_offered_re_pairing(
+    hass: HomeAssistant, hub, wizard, options, next_unit
+) -> None:
+    old_shape = f"{NEXT_MAC}_old"  # no setup token in it, so it cannot get the same id again
+    hub.seed_device(old_shape, mac_hint=NEXT_MAC)
+    assert hub.pair_again_ids() == []
+    flow_id, _result = await wizard()
+    await _ask_and_be_refused(next_unit, hub)
+    result = await _advance(hass, flow_id)
+    assert result["type"] is FlowResultType.MENU
+    assert result["step_id"] == "paired_purifier_cannot_pair_again"
+    assert result["menu_options"] == ["pair_purifier", "pair_finish"]
+    assert "(2211)" in result["description_placeholders"]["purifiers"]
+    texts = await async_get_translations(hass, "en", "options", {DOMAIN})
+    step = f"component.{DOMAIN}.options.step.paired_purifier_cannot_pair_again"
+    assert "Delete it and pair it as a new purifier." in texts[f"{step}.description"]
+    assert texts[f"{step}.menu_options.pair_purifier"]
+    assert texts[f"{step}.menu_options.pair_finish"]
+    options.async_abort(flow_id)
+
+
 # --- what one pairing window leaves behind for the next --------------------------------------
 
 
@@ -593,3 +686,24 @@ async def test_the_pairing_page_shows_only_what_happened_in_the_window_that_is_o
     await hub.async_start_pairing(pair_again_id=NEW_ID)
     assert stages() == {None}
     await hub.async_stop_pairing()
+
+
+async def test_a_re_pair_window_tells_a_helper_about_another_purifier_only_if_it_is_known(
+    hass: HomeAssistant, hass_client_no_auth, hub, new_unit, next_unit, pki: Pki, ports
+) -> None:
+    # Any device can ask for any MAC. One that makes up a MAC with the tail of the purifier being
+    # set up must not make that purifier's helper stop with "open for a different purifier".
+    await _pair_new(hub, hass, new_unit)
+    hub.seed_device(THIRD_ID, mac_hint=THIRD_MAC)
+    third = FakePurifier(pki, ports[0], mac=THIRD_MAC, device_id=THIRD_ID)
+    await hub.async_start_pairing(pair_again_id=NEW_ID)
+    try:
+        await _ask_and_be_refused(next_unit, hub)  # a MAC no purifier here has
+        await _ask_and_be_refused(third, hub)  # a purifier that is known, but not chosen
+        client = await hass_client_no_auth()
+        status = await (await client.get("/openix/pair/status")).json()
+    finally:
+        await third.close()
+        await hub.async_stop_pairing()
+    refused = [(e["stage"], e["mac_tail"]) for e in status["events"] if e["stage"] == "other_purifier"]
+    assert refused == [("other_purifier", ""), ("other_purifier", "EEFF")]
