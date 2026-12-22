@@ -704,8 +704,13 @@ class AwsAcmeClient:
                     error_code="acme_order_failed",
                 ) from err
 
+        # The order is polled at least once: slow finalize retries can use up the deadline although
+        # AWS accepted the order, and only a poll can tell whether it has been signed by then. The
+        # deadline itself is not extended. Keep in step with relay/acme_client.py and
+        # relay/worker/src/index.js.
+        polled = False
         while order.get("status") in ("pending", "processing", "ready"):
-            if loop.time() > deadline:
+            if polled and loop.time() > deadline:
                 raise CertProvisionError(
                     f"Timed out waiting for AWS ACME to sign certificate for {host}.",
                     error_code="acme_timeout",
@@ -725,6 +730,7 @@ class AwsAcmeClient:
                 raise CertProvisionError(
                     f"AWS ACME poll returned invalid JSON: {err}", error_code="acme_order_failed"
                 ) from err
+            polled = True
 
         if order.get("status") != "valid" or not order.get("certificate"):
             raise CertProvisionError(
