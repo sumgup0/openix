@@ -34,6 +34,7 @@ from openix.provisioning import (  # noqa: E402
     OpenixPairPageView,
     OpenixPairStatusView,
     mac_tail,
+    helper_digests,
     pair_commands,
     render_pair_ps1,
     render_pair_script,
@@ -1020,7 +1021,11 @@ def test_pair_page_shows_one_command_per_os_with_copy_buttons_and_checklist() ->
 
     resp = asyncio.run(OpenixPairPageView().get(_view_request(_fake_hub([], []))))
     page = resp.text
-    mac, win = pair_commands("http://ha.local:8123")
+    digests = helper_digests(
+        broker_host="openix.example.com", auth_url="https://openix.example.com:47000/auth",
+        mqtt_port=8883, key_required=False,
+    )
+    mac, win = pair_commands("http://ha.local:8123", None, digests)  # pinned to the hub's helpers
     assert resp.status == 200
     assert html.escape(mac) in page and html.escape(win) in page
     assert page.count("onclick=\"copyCmd(") == 2
