@@ -1014,8 +1014,9 @@ async def test_speed_requests_take_only_the_steps_they_need(
 async def test_unsupported_speed_is_rejected_before_anything_is_sent(rig: Rig) -> None:
     link, _dev = await running_purifier(rig)
     for bad in ("warp", "off", ""):
-        with pytest.raises(ValueError):
+        with pytest.raises(OpenixCommandError) as err:
             await rig.server.async_set_speed(DEV, bad)
+        assert err.value.reason == "unsupported_speed"
     assert not link.commands
 
 

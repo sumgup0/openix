@@ -100,9 +100,9 @@ def _valid_model_id(model_id: object) -> bool:
 class OpenixCommandError(Exception):
     """A purifier command was not valid, could not be delivered or was not confirmed.
 
-    `reason` is machine readable (`offline`, `not_confirmed`, `unknown_device` or
-    `unsupported_brightness`) so the Home Assistant layer can show a translated message;
-    `str(err)` stays plain English.
+    `reason` is machine readable (`offline`, `not_confirmed`, `unknown_device`,
+    `unsupported_brightness` or `unsupported_speed`) so the Home Assistant layer can show a
+    translated message; `str(err)` stays plain English.
     """
 
     def __init__(self, reason: str, message: str) -> None:
@@ -1306,7 +1306,7 @@ class OpenixMqttServer:
         """Set a fixed speed (or Sleep), powering on and leaving Auto first if needed."""
         code = FAN_SPEED_TO_CODE.get(speed)
         if not code:
-            raise ValueError(f"Unsupported fan speed: {speed!r}")
+            raise OpenixCommandError("unsupported_speed", f"Unsupported fan speed: {speed!r}")
         async with self._operation(device_id) as dev:
             await self._ensure_on(dev)
             # Sleep is accepted from Auto directly; a fixed speed needs Manual mode first
