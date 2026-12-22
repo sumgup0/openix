@@ -12,6 +12,8 @@ import base64
 import hashlib
 import hmac
 import json
+import random
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -227,6 +229,29 @@ class IssuedCertificate:
     account_url: str
 
 
+# AWS documents 0.2 FinalizeOrder requests per second (limits page read 2026-12-22), so two orders
+# within seconds of each other can collide on a shared relay. Such a finalize is retried on the same
+# order at most twice, and only while the wait ends within FINALIZE_RETRY_WINDOW_S of the first
+# answer: that leaves at least 9 s of the shortest polling deadline (the Worker's 25 s) for signing.
+# Keep in step with custom_components/openix/acme.py and relay/worker/src/index.js.
+FINALIZE_MAX_RETRIES = 2
+FINALIZE_RETRY_WINDOW_S = 16.0
+FINALIZE_RETRY_DEFAULT_S = 5.0
+_ACME_RATE_LIMITED = b"urn:ietf:params:acme:error:rateLimited"
+_SANE_RETRY_AFTER_RE = re.compile(r"[1-9]|10")  # whole seconds
+
+
+def _is_rate_limited(status: int, body: bytes) -> bool:
+    return status == 429 or (status >= 400 and _ACME_RATE_LIMITED in body)
+
+
+def _finalize_retry_delay(headers: dict[str, str]) -> float:
+    """Seconds to wait: Retry-After if it is 1 to 10 whole seconds, else the default, plus jitter."""
+    value = next((v.strip() for k, v in headers.items() if k.lower() == "retry-after"), "")
+    base = float(value) if _SANE_RETRY_AFTER_RE.fullmatch(value) else FINALIZE_RETRY_DEFAULT_S
+    return base + random.uniform(0.5, 2.0)
+
+
 class AcmeClient:
     """Minimal async RFC 8555 ACMEv2 client (AWS ACM Public ACME compatible)."""
 
@@ -366,18 +391,31 @@ class AcmeClient:
         if order_status not in ("ready", "valid"):
             raise AcmeError(f"Unexpected ACME order status: {order_status} ({order})")
 
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + poll_timeout_s
         if order_status == "ready":
             finalize_url = order["finalize"]
-            f_status, _, f_raw = await self._post(finalize_url, {"csr": b64u(csr_der)})
+            finalize_payload = {"csr": b64u(csr_der)}
+            f_status, f_headers, f_raw = await self._post(finalize_url, finalize_payload)
+            # Retries and polling share the one deadline, counted from the first answer.
+            first_answer = loop.time()
+            deadline = first_answer + poll_timeout_s
+            for _ in range(FINALIZE_MAX_RETRIES):
+                if not _is_rate_limited(f_status, f_raw):
+                    break
+                delay = _finalize_retry_delay(f_headers)
+                if loop.time() + delay > first_answer + FINALIZE_RETRY_WINDOW_S:
+                    break
+                await asyncio.sleep(delay)
+                f_status, f_headers, f_raw = await self._post(finalize_url, finalize_payload)
             if f_status not in (200, 201):
                 raise AcmeError(
                     f"ACME finalize failed ({f_status}): {f_raw.decode('utf-8', 'replace')[:400]}"
                 )
             order = json.loads(f_raw.decode("utf-8"))
 
-        deadline = asyncio.get_running_loop().time() + poll_timeout_s
         while order.get("status") in ("pending", "processing", "ready"):
-            if asyncio.get_running_loop().time() > deadline:
+            if loop.time() > deadline:
                 raise AcmeError(f"Timed out waiting for ACME order for {hostname} to complete")
             await asyncio.sleep(2.0)
             if not order_url:

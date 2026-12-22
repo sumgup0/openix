@@ -24,6 +24,15 @@ const MAX_CLOCK_SKEW_S = 300;
 const MAX_CSR_BYTES = 16384;
 const MAX_BODY_BYTES = 32768; // same cap as the Python relay's client_max_size
 const ACME_FETCH_TIMEOUT_MS = 20000;
+const ACME_POLL_TIMEOUT_MS = 25000;
+// AWS documents 0.2 FinalizeOrder requests per second (limits page read 2026-12-22), so two orders
+// within seconds of each other can collide on a shared relay. Such a finalize is retried on the same
+// order at most twice, and only while the wait ends within FINALIZE_RETRY_WINDOW_MS of the first
+// answer: that leaves at least 9 s of the ACME_POLL_TIMEOUT_MS deadline for signing.
+// Keep in step with relay/acme_client.py and custom_components/openix/acme.py.
+const FINALIZE_MAX_RETRIES = 2;
+const FINALIZE_RETRY_WINDOW_MS = 16000;
+const FINALIZE_RETRY_DEFAULT_S = 5;
 const AMAZON_ROOT_CA_1_SHA256 =
   "8ecde6884f3d87b1125ba31ac3fcb13d7016de7f57cc904fe1cb97c6ae98196e";
 const AMAZON_ROOT_CA_1_CROSS_SIGNED_SHA256 =
@@ -476,6 +485,20 @@ function extractLeafValidity(fullchainPem) {
   }
 }
 
+function isRateLimited(resp) {
+  return (
+    resp.status === 429 ||
+    (resp.status >= 400 && resp.text.includes("urn:ietf:params:acme:error:rateLimited"))
+  );
+}
+
+/** Milliseconds to wait: Retry-After if it is 1 to 10 whole seconds, else the default, plus jitter. */
+function finalizeRetryDelayMs(headers) {
+  const value = (headers.get("Retry-After") || "").trim();
+  const seconds = /^([1-9]|10)$/.test(value) ? Number(value) : FINALIZE_RETRY_DEFAULT_S;
+  return seconds * 1000 + 500 + Math.random() * 1500;
+}
+
 export async function issueViaAcme(env, hostname, csrDer, rawFetch = fetch) {
   // A stalled ACME server must fail this request promptly with a clear error instead of
   // hanging until the platform kills the Worker (the caller's daily quota is already spent).
@@ -573,15 +596,26 @@ export async function issueViaAcme(env, hostname, csrDer, rawFetch = fetch) {
       `AWS ACM pre-validation for ${hostname} is pending — verify the parent domain CNAME is active.`
     );
   }
+  let deadline = Date.now() + ACME_POLL_TIMEOUT_MS;
   if (order.status === "ready") {
-    const fin = await acmePost(order.finalize, { csr: b64uEncode(csrDer) });
+    const finalizeUrl = order.finalize;
+    const finalizePayload = { csr: b64uEncode(csrDer) };
+    let fin = await acmePost(finalizeUrl, finalizePayload);
+    // Retries and polling share the one deadline, counted from the first answer.
+    const firstAnswer = Date.now();
+    deadline = firstAnswer + ACME_POLL_TIMEOUT_MS;
+    for (let retry = 0; retry < FINALIZE_MAX_RETRIES && isRateLimited(fin); retry++) {
+      const delay = finalizeRetryDelayMs(fin.headers);
+      if (Date.now() + delay > firstAnswer + FINALIZE_RETRY_WINDOW_MS) break;
+      await new Promise((r) => setTimeout(r, delay));
+      fin = await acmePost(finalizeUrl, finalizePayload);
+    }
     if (fin.status !== 200 && fin.status !== 201) {
       throw new Error(`ACME finalize failed (${fin.status}): ${fin.text.slice(0, 240)}`);
     }
     order = JSON.parse(fin.text);
   }
 
-  const deadline = Date.now() + 25000;
   while (order.status === "pending" || order.status === "processing" || order.status === "ready") {
     if (Date.now() > deadline) throw new Error("Timed out waiting for AWS ACM to sign certificate");
     await new Promise((r) => setTimeout(r, 1500));
