@@ -25,7 +25,7 @@ import ssl
 import time
 from typing import Any, NoReturn, cast
 
-from .certs import OpenixCertStore
+from .certs import OpenixCertStore, certificate_fingerprint
 from .const import (
     ATTR_CHILD_LOCK,
     ATTR_DISPLAY_BRIGHTNESS,
@@ -268,6 +268,17 @@ def _extract_peer_cn(ssl_obj: Any) -> str:
     return ""
 
 
+def _extract_peer_fingerprint(ssl_obj: Any) -> str:
+    """Fingerprint of the client certificate, or "" when it cannot be read."""
+    if ssl_obj is None:
+        return ""
+    try:
+        der = ssl_obj.getpeercert(binary_form=True)
+    except Exception:  # noqa: BLE001
+        return ""
+    return certificate_fingerprint(der) if isinstance(der, bytes) and der else ""
+
+
 def _mac_from_cn(cn: str) -> str:
     if cn.lower().startswith("openix-") and len(cn) == 19:
         raw = cn[7:].upper()
@@ -476,6 +487,7 @@ class OpenixMqttServer:
         on_pairing_device_connected: Callable[[OpenixDevice], None] | None = None,
         on_power_outage_boot: Callable[[OpenixDevice, PowerOutageSnapshot], None] | None = None,
         allow_new_device: Callable[[str], bool] | None = None,
+        on_certificate_bound: Callable[[str, str, str], None] | None = None,
     ) -> None:
         self._certs = cert_store
         self.bind_host = bind_host
@@ -489,6 +501,9 @@ class OpenixMqttServer:
         # allows it (standalone use). Home Assistant allows it only for a certificate issued
         # in the pairing window that is open right now.
         self._allow_new_device = allow_new_device
+        # Told (device id, certificate MAC, certificate fingerprint) for every authorized bind,
+        # before the purifier is announced as new or updated
+        self._on_certificate_bound = on_certificate_bound
         self.devices: dict[str, OpenixDevice] = {}
         self._server: asyncio.AbstractServer | None = None
         self._active_tasks: set[asyncio.Task[Any]] = set()
@@ -641,6 +656,7 @@ class OpenixMqttServer:
         ssl_obj = writer.get_extra_info("ssl_object")
         client_cn = _extract_peer_cn(ssl_obj)
         mac_hint = _mac_from_cn(client_cn)
+        cert_fingerprint = _extract_peer_fingerprint(ssl_obj)
 
         _LOGGER.debug(
             "Accepted mTLS connection from %s (client_cn=%r)", peer_ip, client_cn[:80]
@@ -719,6 +735,7 @@ class OpenixMqttServer:
                                     peer_ip=peer_ip,
                                     client_cn=client_cn,
                                     mac_hint=mac_hint,
+                                    cert_fingerprint=cert_fingerprint,
                                     bound_device=bound_device,
                                 )
                             except _BindRefused as err:
@@ -759,6 +776,7 @@ class OpenixMqttServer:
                             peer_ip=peer_ip,
                             client_cn=client_cn,
                             mac_hint=mac_hint,
+                            cert_fingerprint=cert_fingerprint,
                         )
                     except _BindRefused as err:
                         reason = f"refused: {err}"
@@ -864,6 +882,7 @@ class OpenixMqttServer:
         peer_ip: str,
         client_cn: str,
         mac_hint: str,
+        cert_fingerprint: str = "",
         bound_device: OpenixDevice | None = None,
     ) -> OpenixDevice:
         """Bind this session to a purifier, or raise `_BindRefused` without touching any purifier.
@@ -925,6 +944,8 @@ class OpenixMqttServer:
             peer_ip,
             client_cn or "<none>",
         )
+        if cert_fingerprint and self._on_certificate_bound:
+            self._on_certificate_bound(device_id, mac_hint, cert_fingerprint)
         if is_new and self._on_device_new:
             self._on_device_new(dev)
         self._notify(dev)
@@ -943,6 +964,7 @@ class OpenixMqttServer:
         peer_ip: str,
         client_cn: str,
         mac_hint: str,
+        cert_fingerprint: str,
     ) -> OpenixDevice | None:
         try:
             data = json.loads(payload.decode("utf-8"))
@@ -982,6 +1004,7 @@ class OpenixMqttServer:
                 peer_ip=peer_ip,
                 client_cn=client_cn,
                 mac_hint=mac_hint,
+                cert_fingerprint=cert_fingerprint,
             )
 
         bound_device.last_seen = time.time()

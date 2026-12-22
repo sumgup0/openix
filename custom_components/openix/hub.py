@@ -49,7 +49,7 @@ from .const import (
     STATE_STORAGE_KEY,
     STATE_STORAGE_VERSION,
 )
-from .issuance import CertificateLedger
+from .issuance import CertificateLedger, CertificatePin
 from .issues import async_update_broker_issue, async_update_certificate_issue
 from .mqtt_server import (
     OpenixCommandError,
@@ -68,6 +68,11 @@ _COMMAND_ERROR_KEYS = {
     "unknown_device": "unknown_device",
     "unsupported_brightness": "unsupported_brightness",
 }
+
+# Shape of one purifier's entry in the state store; entries without it are version 1. The store's
+# own version stays 1: raising it would make an older release fail to load the file and lose
+# every purifier's saved state on a downgrade.
+_RECORD_VERSION = 2
 
 
 def _normalize_mac(value: str) -> str:
@@ -308,6 +313,7 @@ class OpenixHub:
             on_pairing_device_connected=self._on_pairing_device_connected,
             on_power_outage_boot=self._on_power_outage_boot,
             allow_new_device=self._new_device_allowed,
+            on_certificate_bound=self._on_certificate_bound,
         )
         self.auth_server = OpenixAuthServer(
             self.cert_store,
@@ -320,6 +326,7 @@ class OpenixHub:
 
         self._renewal_task: asyncio.Task[Any] | None = None
         self._pairing_timeout_task: asyncio.Task[Any] | None = None
+        self._background_saves: set[asyncio.Task[None]] = set()
         self._recovery_tasks: set[asyncio.Task[Any]] = set()
         self._grace_timers: dict[str, asyncio.TimerHandle] = {}
         self._saved_sigs: dict[str, tuple[Any, ...]] = {}
@@ -422,6 +429,8 @@ class OpenixHub:
 
         await self.async_stop_pairing()
         await self.mqtt_server.async_stop()
+        if self._background_saves:
+            await asyncio.gather(*self._background_saves)
         await self._async_save_states()
 
     async def _renewal_loop(self) -> None:
@@ -520,6 +529,12 @@ class OpenixHub:
                 restored_state=restored,
                 restore_after_power_loss=bool(entry.get("restore_after_power_loss", True)),
             )
+            if "cert" in entry and not self._ledger.load_pin(dev_id, entry["cert"]):
+                _LOGGER.warning(
+                    "The saved certificate record of purifier %s cannot be read. It is kept as it "
+                    "is; pairing the purifier again replaces it",
+                    dev_id,
+                )
 
     @staticmethod
     def _persist_sig(dev: OpenixDevice) -> tuple[Any, ...]:
@@ -546,17 +561,19 @@ class OpenixHub:
         )
 
     def _state_payload(self) -> dict[str, Any]:
-        return {
-            "devices": {
-                dev_id: {
-                    "mac_hint": dev.mac_hint,
-                    "model_id": dev.model_id,
-                    "restore_after_power_loss": dev.restore_after_power_loss,
-                    "state": dev.state.to_dict(),
-                }
-                for dev_id, dev in self.devices.items()
+        devices: dict[str, dict[str, Any]] = {}
+        for dev_id, dev in self.devices.items():
+            devices[dev_id] = {
+                "v": _RECORD_VERSION,
+                "mac_hint": dev.mac_hint,
+                "model_id": dev.model_id,
+                "restore_after_power_loss": dev.restore_after_power_loss,
+                "state": dev.state.to_dict(),
             }
-        }
+            cert = self._ledger.saved_pin(dev_id)
+            if cert is not None:
+                devices[dev_id]["cert"] = cert
+        return {"devices": devices}
 
     async def _async_save_states(self) -> None:
         """Persist every known purifier's latest state & outage preference to HA storage."""
@@ -688,6 +705,20 @@ class OpenixHub:
 
     def _on_device_new(self, dev: OpenixDevice) -> None:
         async_dispatcher_send(self.hass, SIGNAL_DEVICE_NEW, dev.device_id)
+
+    def certificate_pin(self, device_id: str) -> CertificatePin | None:
+        """The certificate this purifier is known to connect with, if one is recorded."""
+        return self._ledger.pin(device_id)
+
+    def _on_certificate_bound(self, device_id: str, mac: str, fingerprint: str) -> None:
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        if not self._ledger.bind(device_id, _normalize_mac(mac), fingerprint, now):
+            return
+        # Written now, not with the debounced state save: that one waits for a first report, and
+        # each later report may push it back. A crash in between would lose the pin.
+        task = asyncio.create_task(self._async_save_states())
+        self._background_saves.add(task)
+        task.add_done_callback(self._background_saves.discard)
 
     def _on_device_features(self, dev: OpenixDevice) -> None:
         async_dispatcher_send(self.hass, SIGNAL_DEVICE_FEATURES, dev.device_id)

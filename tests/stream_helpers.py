@@ -42,13 +42,14 @@ class FakeSock:
 
 
 class FakeSSL:
-    def __init__(self, cert: Any) -> None:
+    def __init__(self, cert: Any, der: Any = None) -> None:
         self._cert = cert
+        self._der = der
 
-    def getpeercert(self) -> Any:
+    def getpeercert(self, binary_form: bool = False) -> Any:
         if isinstance(self._cert, Exception):
             raise self._cert
-        return self._cert
+        return self._der if binary_form else self._cert
 
 
 def cert_for(cn: str) -> dict[str, Any]:
@@ -176,12 +177,13 @@ class Link:
         simulate: bool = False,
         dev_id: str = DEV,
         reader_limit: int = 2**16,
+        der: bytes | None = b"certificate",
     ) -> None:
         self.dev_id = dev_id
         self.reader = asyncio.StreamReader(limit=reader_limit)
         extra: dict[str, Any] = {"socket": FakeSock()}
         if cn is not None:
-            extra["ssl_object"] = FakeSSL(cert_for(cn))
+            extra["ssl_object"] = FakeSSL(cert_for(cn), der)
         self.writer = FakeWriter(peername=peer, extra=extra, on_write=self._on_write)
         self.writer.reader = self.reader
         self.sock: FakeSock = extra["socket"]

@@ -14,9 +14,11 @@ import json
 import logging
 
 import pytest
-from stream_helpers import DEV, Link, control_topic, settle
+from stream_helpers import DEV, FakeSSL, Link, control_topic, settle
 from test_broker_edges import SUBACK, Rig, dev_of, scenario, sync
 
+from openix.certs import certificate_fingerprint
+from openix.mqtt_server import _extract_peer_fingerprint
 from openix.protocol import build_mqtt_publish
 
 OTHER_CN = "openix-112233445566"
@@ -314,3 +316,44 @@ async def test_refusal_is_logged_once_with_peer_certificate_and_requested_id(
     text = warnings[0].getMessage()
     assert "10.0.0.66" in text and repr(OTHER_CN) in text and repr(DEV) in text
     assert len(intruder.packets(SUBACK)) == 1
+
+
+# ------------------------------------------------------------------ which certificate was used
+
+
+@scenario()
+async def test_an_authorized_bind_reports_the_certificate_before_the_purifier_is_announced(rig: Rig) -> None:
+    calls: list[tuple[str, ...]] = []
+    rig.server._on_certificate_bound = lambda *args: calls.append(args)
+    rig.server._on_device_new = lambda dev: calls.append(("new", dev.device_id))
+
+    link = Link(rig.server, der=b"the certificate")
+    await link.attach()
+
+    assert calls == [(DEV, OWN_MAC, certificate_fingerprint(b"the certificate")), ("new", DEV)]
+
+
+@scenario()
+async def test_a_refused_bind_reports_no_certificate(rig: Rig) -> None:
+    await Link(rig.server).attach()
+    calls: list[tuple[str, ...]] = []
+    rig.server._on_certificate_bound = lambda *args: calls.append(args)
+
+    intruder = Link(rig.server, cn=OTHER_CN)
+    await intruder.connect()
+    assert await intruder.subscribe() == [0x80]
+    assert calls == []
+
+
+@pytest.mark.parametrize("der", [None, b""])
+@scenario()
+async def test_a_certificate_that_cannot_be_read_is_not_reported(rig: Rig, der: bytes | None) -> None:
+    calls: list[tuple[str, ...]] = []
+    rig.server._on_certificate_bound = lambda *args: calls.append(args)
+    await Link(rig.server, der=der).attach()
+    assert calls == []
+
+
+@pytest.mark.parametrize("ssl_obj", [None, FakeSSL(ValueError("handshake gone")), FakeSSL({}, "text")])
+def test_the_certificate_fingerprint_is_extracted_defensively(ssl_obj: object) -> None:
+    assert _extract_peer_fingerprint(ssl_obj) == ""
