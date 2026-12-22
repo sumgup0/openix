@@ -24,7 +24,8 @@ Two consequences worth knowing:
 
 - **No forward secrecy.** Static RSA means that whoever records the traffic and later gets the broker's
   private key can read it. That includes the purifier's private key, which travels over `/auth` while
-  it is being paired. Re-pairing replaces the purifier's key; the broker's stays the same (R4).
+  it is being paired. Re-pairing replaces the purifier's key. The broker's is replaced with each
+  automatic renewal, about every 30 days, which limits how much one leaked key opens (R4).
 - **The hotspot encryption hides nothing from someone listening in.** Both inputs of the key can be
   observed, so somebody in radio range who captures the setup exchange can work out the home Wi-Fi
   password. It lasts a few seconds and there is no alternative in the stock firmware.
@@ -68,15 +69,19 @@ SHA-384 where that is not possible. Openix falls short here:
 | R1 | Ed25519 for the relay, P-256 for ACME | Signatures only: breaking them later reveals nothing recorded today. The hostname is derived from the Ed25519 key, so changing it gives every relay user a new hostname and means re-pairing every purifier | the relay protocol changes for another reason, or a break of either curve becomes practical |
 | R2 | RSA-2048 and SHA-256 for the Local Device CA | Only the broker checks this signature, so a stronger CA may well work, but the purifier has to accept the certificate it is given and that is untested. A new CA means re-pairing every purifier | somebody can try it on a spare purifier |
 | R3 | The broker offers only the two CBC ciphers, AES-128 first | The firmware also offers AES-256-CCM, but only the CBC pair has been used with real purifiers | the next hands-on test: try AES-256-CCM, then AES-256 first |
-| R4 | The broker key is never replaced automatically | Found while writing this inventory. Together with the missing forward secrecy, one leaked key opens all traffic ever recorded | next: create a new key with each renewal |
+| R4 | A leaked broker key opens the traffic recorded while it was in use | No forward secrecy (R0). Each automatic issue or renewal uses a new key, so that is about 30 days of traffic. Older keys remain in old Home Assistant backups, a replaced certificate stays valid until it expires (up to 45 days), and a manually supplied key is used for as long as the user keeps it | R0 changes. A real C545 accepted a new key on its first attempt (2026-12-22, one unit) |
 
 ## Changing an algorithm
 
 - **Fingerprint:** each record carries its algorithm (`"alg": "sha384"`), and `issuance.py` accepts only
   the ones in its list. Add the new one there, accept both, and rewrite a record when its purifier next
   connects, which is the only moment the whole certificate is at hand.
-- **Broker key:** created once; a renewal gets a new certificate for the same key (R4). Only a manually
-  supplied certificate brings its own. The chain has to end at Amazon Root CA 1.
+- **Broker key:** every automatic issue or renewal creates a new RSA-2048 key and saves it together with
+  its certificate, only after the chain was checked against that key (`certs.py:_generate_server_key`,
+  `_async_commit`). A manually supplied certificate brings its own key, which the automatic modes never
+  reuse. The chain has to end at Amazon Root CA 1. The relays and the ACME client expect no particular
+  key. If AWS answers a new order with one already completed for an earlier key, the result is refused
+  (`key_mismatch`) and the old pair stays in use.
 - **Local Device CA:** let the broker trust the old and the new CA together, re-pair the purifiers one by
   one, then drop the old one. The code holds a single CA today, so that has to be built first.
 - **Relay identity:** the relay needs to accept both kinds of key first. The request has no algorithm

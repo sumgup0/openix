@@ -78,6 +78,26 @@ def build_test_pki() -> Pki:
     ca_cert_pem, ca_key_pem = _generate_local_device_ca()
 
     srv_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    server_cert_pem = self_signed_broker_cert(srv_key)
+
+    device_cert_pem, device_key_pem = mint_purifier_credentials(ca_cert_pem, ca_key_pem, MAC)
+    return Pki(
+        storage_data={
+            "device_ca_cert_pem": ca_cert_pem,
+            "device_ca_key_pem": ca_key_pem,
+            "identity_key_pem": dump_private_key_pem(ed25519.Ed25519PrivateKey.generate()),
+            "server_key_pem": dump_private_key_pem(srv_key),
+            "server_cert_pem": server_cert_pem,
+            "broker_host": BROKER_HOST,
+        },
+        server_cert_pem=server_cert_pem,
+        device_cert_pem=device_cert_pem,
+        device_key_pem=device_key_pem,
+    )
+
+
+def self_signed_broker_cert(srv_key: rsa.RSAPrivateKey) -> str:
+    """A broker certificate for `srv_key` that the simulated purifier can be told to trust."""
     now = datetime.now(timezone.utc)
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, BROKER_HOST)])
     server_cert = (
@@ -105,22 +125,7 @@ def build_test_pki() -> Pki:
         )
         .sign(srv_key, hashes.SHA256())
     )
-    server_cert_pem = server_cert.public_bytes(serialization.Encoding.PEM).decode("ascii")
-
-    device_cert_pem, device_key_pem = mint_purifier_credentials(ca_cert_pem, ca_key_pem, MAC)
-    return Pki(
-        storage_data={
-            "device_ca_cert_pem": ca_cert_pem,
-            "device_ca_key_pem": ca_key_pem,
-            "identity_key_pem": dump_private_key_pem(ed25519.Ed25519PrivateKey.generate()),
-            "server_key_pem": dump_private_key_pem(srv_key),
-            "server_cert_pem": server_cert_pem,
-            "broker_host": BROKER_HOST,
-        },
-        server_cert_pem=server_cert_pem,
-        device_cert_pem=device_cert_pem,
-        device_key_pem=device_key_pem,
-    )
+    return server_cert.public_bytes(serialization.Encoding.PEM).decode("ascii")
 
 
 def _boot_attrs() -> dict[str, str]:
@@ -317,9 +322,10 @@ class FakePurifier:
 class FakeCertAuthority:
     """Stands in for the certificate relay, AWS ACME and the manual-certificate check.
 
-    Nothing touches the network. Every certificate it hands out is the test PKI's broker
-    certificate, so a running broker can load it. Set `relay_error` / `acme_error` to make the
-    next calls fail; `accept_manual` swaps the real Amazon-Root-CA check for a pass.
+    Nothing touches the network. Like the real services it certifies the key of each request
+    (a new one every time), so a running broker can load the result. Set `relay_error` /
+    `acme_error` to make the next calls fail; `accept_manual` swaps the real Amazon-Root-CA
+    check for a pass.
     """
 
     def __init__(self, pki: Pki) -> None:
@@ -332,24 +338,24 @@ class FakeCertAuthority:
         self.acme_calls: list[tuple[str, str, str | None, str | None]] = []
         self.accept_manual = False
 
-    def _issued(self, host: str, account_url: str = "") -> IssuedCertResult:
+    def _issued(self, host: str, server_key: rsa.RSAPrivateKey, account_url: str = "") -> IssuedCertResult:
         now = datetime.now(timezone.utc)
         return IssuedCertResult(
             hostname=host,
-            fullchain_pem=self.pki.server_cert_pem,
+            fullchain_pem=self_signed_broker_cert(server_key),
             not_before=now - timedelta(days=1),
             not_after=now + timedelta(days=60),
             account_url=account_url,
         )
 
     async def request_relay_certificate(
-        self, _session: Any, relay_url: str, _identity_key: Any, _server_key: Any, **_kw: Any
+        self, _session: Any, relay_url: str, _identity_key: Any, server_key: Any, **_kw: Any
     ) -> IssuedCertResult:
         self.relay_calls.append(relay_url)
         self.relay_access_keys.append(str(_kw.get("access_key", "")))
         if self.relay_error is not None:
             raise self.relay_error
-        return self._issued(self.relay_host)
+        return self._issued(self.relay_host, server_key)
 
     @property
     def acme_client_class(self) -> type:
@@ -366,10 +372,10 @@ class FakeCertAuthority:
                 return "https://acme.example.test/acct/1"
 
             async def issue_certificate(
-                self, host: str, _server_key: Any, *, eab_kid: str | None, eab_hmac: str | None
+                self, host: str, server_key: Any, *, eab_kid: str | None, eab_hmac: str | None
             ) -> IssuedCertResult:
                 authority.acme_calls.append((host, self.directory, eab_kid, eab_hmac))
-                return authority._issued(host, "https://acme.example.test/acct/1")
+                return authority._issued(host, server_key, "https://acme.example.test/acct/1")
 
         return _Client
 
