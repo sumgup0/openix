@@ -124,6 +124,8 @@ You need a **Mac, Windows or Linux computer with Wi-Fi** for about a minute per 
 4. Pick your home 2.4 GHz Wi-Fi (press Enter if it is the one offered) and type its password. The password goes straight from the computer to the purifier; Home Assistant never sees or stores it.
 5. That's it. The computer hops back to your home Wi-Fi on its own, the helper tells you when the purifier has reached Home Assistant (usually 20–35 seconds), and the Home Assistant screen moves on by itself so you can **name the purifier and pick its room**. Then pair another one or finish.
 
+**Pairing a purifier again** (it no longer connects, or you changed the hostname or the MQTT port): choose **Configure -> Re-pair a Purifier** instead, pick the purifier, and follow the same steps 2 to 4. It keeps its name, room and history. Openix keeps accepting its old pairing until it connects with the new one.
+
 > **Plain http:** if you open Home Assistant over `http://` (its default on a home network), the pairing page shows a warning: the command then downloads the helper over an unencrypted connection, so someone else on the same network could alter it before it runs and asks for your Wi-Fi password. Pair only on a network you trust, or open Home Assistant by its `https://` address. The warning describes the risk; it does not remove it.
 
 Hidden network, or the list does not show yours? Choose `0) My network is not listed` and enter the name and the router's MAC address. The purifier only supports 2.4 GHz Wi-Fi.
@@ -160,7 +162,7 @@ Hidden network, or the list does not show yours? Choose `0) My network is not li
 
 | Action | What it does | Fields |
 | :--- | :--- | :--- |
-| `openix.start_pairing` | Opens the temporary pairing window without the wizard (for scripted pairing). | `duration`: seconds to keep it open, 60 to 1800, default 600 |
+| `openix.start_pairing` | Opens the temporary pairing window without the wizard (for scripted pairing). | `duration`: seconds to keep it open, 60 to 1800, default 600; `entity_id` (optional): the fan of a purifier you already have, to pair only that one again |
 | `openix.stop_pairing` | Closes the pairing window at once. | none |
 | `openix.renew_certificate` | Checks the hub certificate and renews it when due. | `force`: renew even if it is not due yet (default on) |
 | `openix.send_attribute` | Advanced: sends one raw setting to a purifier, for testing. | `entity_id`: the purifier's fan entity; `attribute`: code such as `A02`; `value`: text such as `"1"` |

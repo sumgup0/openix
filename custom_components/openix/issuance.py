@@ -2,8 +2,9 @@
 
 Every certificate the Local Device CA signs stays valid for 25 years and names only a MAC, so
 two certificates for the same purifier look alike to TLS. The ledger tells them apart by
-fingerprint: it remembers what was issued in the current pairing window and which certificate
-each purifier connected with (its pin). It only keeps records; nothing is refused here.
+fingerprint: it remembers what was issued in the current pairing window, which certificate
+each purifier connected with (its pin), and which ones were offered to a known purifier that is
+being paired again. It only keeps records; nothing is refused here.
 
 No Home Assistant imports and no I/O. MACs are passed as bare upper-case hex.
 """
@@ -69,6 +70,9 @@ class CertificateLedger:
         self._issued: dict[str, list[str]] = {}  # MAC -> fingerprints, newest last
         self._pins: dict[str, CertificatePin] = {}  # device id -> pin
         self._unreadable: dict[str, Any] = {}  # device id -> stored value we could not read
+        # Device id -> certificates offered while pairing it again, newest last. Unlike `_issued`
+        # these are saved: the purifier may already use one when Home Assistant restarts.
+        self._next: dict[str, list[CertificatePin]] = {}
 
     def start_window(self) -> None:
         """A fresh pairing window: what earlier ones issued no longer counts.
@@ -86,9 +90,11 @@ class CertificateLedger:
 
     def bind(self, device_id: str, mac: str, fingerprint: str, now: str) -> bool:
         """Note that a purifier connected with this certificate; True when its pin changed."""
-        if fingerprint in self._issued.get(mac, ()):
+        offered = any(pin.fingerprint == fingerprint for pin in self._next.get(device_id, ()))
+        if offered or fingerprint in self._issued.get(mac, ()):
             # It took this one, so the other certificates issued to it are spare copies
             self._issued[mac] = [fingerprint]
+            self._next.pop(device_id, None)
             origin: PinOrigin = "paired"
         elif device_id in self._pins or device_id in self._unreadable:
             return False
@@ -100,6 +106,38 @@ class CertificateLedger:
         self._unreadable.pop(device_id, None)
         self._pins[device_id] = CertificatePin(fingerprint=fingerprint, origin=origin, at=now)
         return True
+
+    def paired_now(self, device_id: str, mac: str) -> bool:
+        """Whether this purifier has connected with a certificate from the current window."""
+        pin = self._pins.get(device_id)
+        return pin is not None and pin.fingerprint in self._issued.get(mac, ())
+
+    def add_next(self, device_id: str, fingerprint: str, now: str) -> None:
+        """A certificate is about to be offered to a purifier that already has one."""
+        pin = CertificatePin(fingerprint=fingerprint, origin="paired", at=now)
+        self._next[device_id] = [*self._next.get(device_id, []), pin][-MAX_ISSUED_PER_MAC:]
+
+    def drop_unused(self, device_id: str, mac: str) -> bool:
+        """The purifier still uses its pinned certificate, so it never took a newer one.
+
+        True when there was something to drop. Without this a certificate that someone else
+        fetched during an abandoned attempt would stay good for taking over the purifier.
+        """
+        if device_id not in self._pins or device_id not in self._next:
+            return False
+        del self._next[device_id]
+        self._issued.pop(mac, None)
+        return True
+
+    def load_next(self, device_id: str, raw: Any) -> None:
+        """Take over stored offers. A damaged one is dropped: at worst, pair the purifier again."""
+        pins = [CertificatePin.from_dict(entry) for entry in raw] if isinstance(raw, list) else []
+        readable = [pin for pin in pins if pin is not None]
+        if readable:
+            self._next[device_id] = readable[-MAX_ISSUED_PER_MAC:]
+
+    def saved_next(self, device_id: str) -> list[dict[str, str]]:
+        return [pin.to_dict() for pin in self._next.get(device_id, ())]
 
     def pin(self, device_id: str) -> CertificatePin | None:
         return self._pins.get(device_id)
@@ -125,4 +163,5 @@ class CertificateLedger:
     def forget(self, device_id: str, mac: str) -> None:
         self._pins.pop(device_id, None)
         self._unreadable.pop(device_id, None)
+        self._next.pop(device_id, None)
         self._issued.pop(mac, None)

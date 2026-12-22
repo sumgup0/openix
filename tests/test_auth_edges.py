@@ -503,3 +503,31 @@ def test_a_certificate_that_could_not_be_recorded_is_not_handed_out() -> None:
         assert "cert_issued" not in events.stages()
 
     asyncio.run(go())
+
+
+def test_a_refused_mac_gets_neither_a_token_nor_a_certificate() -> None:
+    async def go() -> None:
+        refusal: list[str | None] = [None]
+        asked: list[tuple[str, str]] = []
+
+        def may_issue(mac: str, peer_ip: str) -> str | None:
+            asked.append((mac, peer_ip))
+            return refusal[0]
+
+        srv, events, certs = make_server(may_issue=may_issue)
+        token = await _token(srv)
+        refusal[0] = "not this one"
+        for path in (f"/auth/register/token/{MAC}", f"/auth/register/auth/{MAC}/{token}"):
+            _w, status, _headers, body = await exchange(srv, get(path))
+            assert (status, body["headers"]["resultCode"], body["body"]) == (200, "F100", {})
+        assert asked == [(MAC, "10.0.0.5")] * 3
+        assert certs.minted == []
+        assert events.stages() == ["token", "issue_refused", "issue_refused"]
+        assert "not this one" in events.items[-1][1]
+
+        # A refusal does not use the token up
+        refusal[0] = None
+        _w, _status, _headers, body = await exchange(srv, get(f"/auth/register/auth/{MAC}/{token}"))
+        assert body["headers"]["resultCode"] == "S100"
+
+    asyncio.run(go())

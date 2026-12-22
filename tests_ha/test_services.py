@@ -200,3 +200,29 @@ async def test_an_unknown_display_brightness_is_a_translated_error(hass: HomeAss
     texts = await async_get_translations(hass, "en", "exceptions", {DOMAIN})
     message = texts[f"component.{DOMAIN}.exceptions.unsupported_brightness.message"]
     assert all(level in message for level in BRIGHTNESS_OPTIONS)
+
+
+async def test_start_pairing_with_a_purifier_pairs_only_that_one_again(
+    hass: HomeAssistant, hub, online, entities
+) -> None:
+    await online(A02="1")
+    await _call(hass, "start_pairing", {"entity_id": entities.id("fan", "fan")})
+    assert hub.pairing_active and hub._pair_again_id == DEVICE_ID
+    await _call(hass, "start_pairing", {})
+    assert hub.pairing_active and hub._pair_again_id is None
+    await _call(hass, "stop_pairing")
+
+
+async def test_start_pairing_refuses_an_entity_that_cannot_be_paired_again(
+    hass: HomeAssistant, hub, online, entities
+) -> None:
+    with pytest.raises(ServiceValidationError) as err:
+        await _call(hass, "start_pairing", {"entity_id": "fan.somebody_else"})
+    assert err.value.translation_key == "not_an_openix_purifier"
+
+    await online(A02="1")
+    hub.devices[DEVICE_ID].mac_hint = ""
+    with pytest.raises(HomeAssistantError) as err:
+        await _call(hass, "start_pairing", {"entity_id": entities.id("fan", "fan")})
+    assert err.value.translation_key == "cannot_pair_again"
+    assert not hub.pairing_active

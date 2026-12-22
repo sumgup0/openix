@@ -158,7 +158,7 @@
     "abort": {
       "already_configured": "Openix hub is already configured. Open Configure on the integration to pair purifiers or adjust settings.",
       "already_in_progress": "Openix setup is already open in another window. Finish or close it first.",
-      "reconfigure_successful": "Openix settings updated. Purifiers reconnect on their own; if you changed the hostname or the MQTT port, pair each purifier again."
+      "reconfigure_successful": "Openix settings updated. Purifiers reconnect on their own; if you changed the hostname or the MQTT port, open Configure and choose Re-pair a Purifier for each one."
     }
   },
   "options": {
@@ -167,6 +167,7 @@
         "title": "Openix Hub",
         "menu_options": {
           "pair_purifier": "Pair a New Winix Purifier (Guided Wizard)",
+          "pair_again": "Re-pair a Purifier",
           "hub_settings": "Pairing Port & Certificate Status"
         }
       },
@@ -199,9 +200,32 @@
           "area": "The room this purifier belongs to. You can leave it empty and set it later."
         }
       },
+      "pair_again": {
+        "title": "Re-pair a purifier",
+        "description": "Use this when a purifier no longer connects, or after you changed the hostname or the MQTT port. Openix keeps accepting its old pairing until it connects with the new one.",
+        "data": {
+          "purifier": "Purifier"
+        },
+        "data_description": {
+          "purifier": "The purifier in front of you. The code in brackets is the end of its MAC address."
+        }
+      },
+      "wait_pair_again": {
+        "title": "Re-pair a purifier",
+        "description": "Home Assistant could not open the pairing window.\n\nDetails: {error_detail}\n\nSelect Submit to try again.",
+        "data": {}
+      },
+      "pair_again_done": {
+        "title": "Purifier re-paired",
+        "description": "**{name}** is connected with its new pairing. Its name, room and history are unchanged.",
+        "menu_options": {
+          "pair_again": "Re-pair another purifier",
+          "pair_finish": "Finish"
+        }
+      },
       "pair_next": {
         "title": "Purifier added",
-        "description": "**{name}** is ready in Home Assistant. Pair another purifier, or finish.",
+        "description": "**{name}** is ready in Home Assistant. Pair another purifier, or finish.\n\nJoined while this window was open: {joined}. If you do not recognize one, delete it from the Openix page.",
         "menu_options": {
           "pair_purifier": "Pair another purifier",
           "pair_finish": "Finish"
@@ -209,8 +233,9 @@
       },
       "pairing_timed_out": {
         "title": "No purifier connected",
-        "description": "The pairing window closed before a purifier connected. Nothing was changed.",
+        "description": "The pairing window closed before the purifier connected. A purifier that was paired before stays paired.",
         "menu_options": {
+          "pair_again": "Try again",
           "pair_purifier": "Try again",
           "pair_finish": "Close"
         }
@@ -244,11 +269,13 @@
     },
     "abort": {
       "hub_not_running": "Openix hub is not running. Reload the integration first.",
+      "nothing_to_pair_again": "There is no purifier to pair again. Choose Pair a New Winix Purifier instead.",
       "pairing_complete": "Pairing window closed cleanly. Your connected purifiers remain online.",
       "settings_saved": "Openix settings updated."
     },
     "progress": {
-      "wait_for_purifier": "Waiting for your purifier. Use a Mac, Windows or Linux computer (a phone can't do this step).\n\n1. Paste one command into a terminal:\n   - Mac or Linux: `{mac_cmd}`\n   - Windows PowerShell: `{win_cmd}`\n2. When it asks, hold the purifier's Wi-Fi button for 3 seconds, then join the **WINIX SMART** Wi-Fi network.\n3. Pick your home Wi-Fi (press Enter if it is the one shown) and type its password.\n\nPrefer a page with copy buttons and a checklist? Open {pair_url} on that computer.\n\nThis screen moves on by itself when the purifier connects."
+      "wait_for_purifier": "Waiting for your purifier. Use a Mac, Windows or Linux computer (a phone can't do this step).\n\n1. Paste one command into a terminal:\n   - Mac or Linux: `{mac_cmd}`\n   - Windows PowerShell: `{win_cmd}`\n2. When it asks, hold the purifier's Wi-Fi button for 3 seconds, then join the **WINIX SMART** Wi-Fi network.\n3. Pick your home Wi-Fi (press Enter if it is the one shown) and type its password.\n\nPrefer a page with copy buttons and a checklist? Open {pair_url} on that computer.\n\nThis screen moves on by itself when the purifier connects.",
+      "wait_for_purifier_again": "Waiting for the purifier you are pairing again. It keeps its name, room and history. Use a Mac, Windows or Linux computer (a phone can't do this step).\n\n1. Paste one command into a terminal:\n   - Mac or Linux: `{mac_cmd}`\n   - Windows PowerShell: `{win_cmd}`\n2. When it asks, hold the purifier's Wi-Fi button for 3 seconds, then join the **WINIX SMART** Wi-Fi network.\n3. Pick your home Wi-Fi (press Enter if it is the one shown) and type its password.\n\nPrefer a page with copy buttons and a checklist? Open {pair_url} on that computer.\n\nThis screen moves on by itself when the purifier connects."
     }
   },
   "entity": {
@@ -378,6 +405,9 @@
     "pairing_failed": {
       "message": "Pairing could not be started: {error}"
     },
+    "cannot_pair_again": {
+      "message": "This purifier cannot be paired again, because Openix does not know it or has no MAC address for it. Delete it and pair it as a new purifier."
+    },
     "certificate_renewal_failed": {
       "message": "The broker certificate could not be renewed: {error}"
     }
@@ -404,6 +434,10 @@
         "duration": {
           "name": "Duration",
           "description": "How long (in seconds) to keep the pairing window open before it closes by itself."
+        },
+        "entity_id": {
+          "name": "Purifier to re-pair",
+          "description": "Leave empty to pair a new purifier. Choose the fan of a purifier you already have to pair only that one again."
         }
       }
     },

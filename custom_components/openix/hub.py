@@ -75,6 +75,10 @@ _COMMAND_ERROR_KEYS = {
 _RECORD_VERSION = 2
 
 
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
 def _normalize_mac(value: str) -> str:
     """Bare upper-case hex, so `84:72:07:AA:BB:CC` and `847207aabbcc` compare equal."""
     return "".join(ch for ch in value if ch.isalnum()).upper()
@@ -321,6 +325,7 @@ class OpenixHub:
             port=auth_port,
             on_event=self._record_pairing_event,
             on_issued=self._async_on_certificate_issued,
+            may_issue=self._issue_refusal,
         )
         self._ledger = CertificateLedger()
 
@@ -336,6 +341,8 @@ class OpenixHub:
         self._pairing_deadline: float = 0.0
         self._pairing_events: deque[dict[str, Any]] = deque(maxlen=40)
         self._pairing_known_ids: set[str] = set()
+        # The one purifier the current window is for, or None when it is for new ones
+        self._pair_again_id: str | None = None
         self._newly_paired_ids: list[str] = []
         self._pairing_changed = asyncio.Event()
         # Repair-issue bookkeeping: what the renewal loop and renewals have seen going wrong
@@ -365,9 +372,14 @@ class OpenixHub:
 
         Only a certificate issued in the pairing window that is open now qualifies, so a removed
         purifier cannot re-add itself with its old certificate (not even while a window is
-        open): it has to be paired again.
+        open): it has to be paired again. A window for pairing a known purifier again adds none:
+        its certificate must not be usable to create a second purifier with the same MAC.
         """
-        return self.pairing_active and self._ledger.was_issued(_normalize_mac(mac))
+        return (
+            self.pairing_active
+            and self._pair_again_id is None
+            and self._ledger.was_issued(_normalize_mac(mac))
+        )
 
     def seed_device(
         self,
@@ -535,6 +547,7 @@ class OpenixHub:
                     "is; pairing the purifier again replaces it",
                     dev_id,
                 )
+            self._ledger.load_next(dev_id, entry.get("next_certs"))
 
     @staticmethod
     def _persist_sig(dev: OpenixDevice) -> tuple[Any, ...]:
@@ -573,6 +586,9 @@ class OpenixHub:
             cert = self._ledger.saved_pin(dev_id)
             if cert is not None:
                 devices[dev_id]["cert"] = cert
+            next_certs = self._ledger.saved_next(dev_id)
+            if next_certs:
+                devices[dev_id]["next_certs"] = next_certs
         return {"devices": devices}
 
     async def _async_save_states(self) -> None:
@@ -624,12 +640,49 @@ class OpenixHub:
 
     async def _async_on_certificate_issued(self, mac: str, peer_ip: str, cert_pem: str) -> None:
         """Remember a certificate the pairing server is about to hand out."""
-        self._ledger.record_issued(
-            _normalize_mac(mac), certificate_fingerprint(ssl.PEM_cert_to_DER_cert(cert_pem))
+        mac = _normalize_mac(mac)
+        fingerprint = certificate_fingerprint(ssl.PEM_cert_to_DER_cert(cert_pem))
+        self._ledger.record_issued(mac, fingerprint)
+        known_id = self._pair_again_id or next(
+            (dev.device_id for dev in self.devices.values() if _normalize_mac(dev.mac_hint) == mac),
+            None,
         )
+        if known_id is not None:
+            # Saved before the purifier gets it: it may connect with it after a restart. Home
+            # Assistant's Store logs a failed write and does not report it, so on a full disk
+            # this can be lost; pairing the purifier again repairs that.
+            self._ledger.add_next(known_id, fingerprint, _utc_now())
+            await self._async_save_states()
 
-    async def async_start_pairing(self, timeout_s: int = DEFAULT_PAIRING_TIMEOUT_S) -> None:
-        """Open (or extend) a temporary local HTTPS /auth window so a new purifier can onboard."""
+    def _issue_refusal(self, mac: str, peer_ip: str) -> str | None:
+        """Why the pairing server may not give this MAC a certificate now, or None."""
+        if self._pair_again_id is None:
+            return None
+        dev = self.devices.get(self._pair_again_id)
+        if dev is not None and _normalize_mac(dev.mac_hint) == _normalize_mac(mac):
+            return None
+        return "this window is open for pairing another purifier again"
+
+    def pair_again_ids(self) -> list[str]:
+        """Purifiers that can be paired again (their MAC decides who may have a certificate)."""
+        return [dev.device_id for dev in self.devices.values() if _normalize_mac(dev.mac_hint)]
+
+    async def async_start_pairing(
+        self, timeout_s: int = DEFAULT_PAIRING_TIMEOUT_S, *, pair_again_id: str | None = None
+    ) -> None:
+        """Open (or extend) a temporary local HTTPS /auth window.
+
+        By default it is for new purifiers. With `pair_again_id` it serves only that known
+        purifier. Such a window is never extended or reused: whatever is open is closed first,
+        so nothing issued or paired for one purpose counts for the other.
+        """
+        if pair_again_id is not None and pair_again_id not in self.pair_again_ids():
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="cannot_pair_again"
+            )
+        if self.pairing_active and (pair_again_id or self._pair_again_id):
+            await self.async_stop_pairing()
+        self._pair_again_id = pair_again_id
         if not self.pairing_active:
             # A fresh window; extending a running one keeps what was paired in it
             self._newly_paired_ids.clear()
@@ -711,9 +764,10 @@ class OpenixHub:
         return self._ledger.pin(device_id)
 
     def _on_certificate_bound(self, device_id: str, mac: str, fingerprint: str) -> None:
-        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        if not self._ledger.bind(device_id, _normalize_mac(mac), fingerprint, now):
-            return
+        if self._ledger.bind(device_id, _normalize_mac(mac), fingerprint, _utc_now()):
+            self._save_states_now()
+
+    def _save_states_now(self) -> None:
         # Written now, not with the debounced state save: that one waits for a first report, and
         # each later report may push it back. A crash in between would lose the pin.
         task = asyncio.create_task(self._async_save_states())
@@ -725,6 +779,15 @@ class OpenixHub:
 
     def _on_device_update(self, dev: OpenixDevice) -> None:
         if not self._stopped:
+            if (
+                dev.connected
+                and not self.pairing_active
+                and self._ledger.drop_unused(dev.device_id, _normalize_mac(dev.mac_hint))
+            ):
+                # An update while connected means the purifier just sent something. (That its
+                # socket is still open would prove nothing: it may be a dead one left behind by
+                # a purifier that has just been paired again.)
+                self._save_states_now()
             sig = self._persist_sig(dev)
             if self._saved_sigs.get(dev.device_id) != sig:
                 self._saved_sigs[dev.device_id] = sig
@@ -837,6 +900,8 @@ class OpenixHub:
         """Drop a purifier and everything that would let it back in, closing its session."""
         dev = self.devices.get(device_id)
         mac = _normalize_mac(dev.mac_hint) if dev is not None else ""
+        if device_id == self._pair_again_id and self.pairing_active:
+            await self.async_stop_pairing()
         # First, so that it cannot rejoin while its session is still being closed
         self._ledger.forget(device_id, mac)
         self.auth_server.forget_mac(mac)
@@ -856,7 +921,8 @@ class OpenixHub:
         if not self.pairing_active:
             return
         is_new = dev.device_id not in self._pairing_known_ids
-        reissued = bool(dev.mac_hint) and self._ledger.was_issued(_normalize_mac(dev.mac_hint))
+        # With its new certificate: one that is still on the old one has not been paired again
+        reissued = self._ledger.paired_now(dev.device_id, _normalize_mac(dev.mac_hint))
         if not (is_new or reissued):
             # An already-paired purifier merely reconnected while the window was open
             return

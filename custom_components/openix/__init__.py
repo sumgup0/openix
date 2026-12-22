@@ -206,11 +206,28 @@ def _register_services(hass: HomeAssistant) -> None:
             )
         return hub
 
+    def _purifier_of(entity_id: str) -> str:
+        """The device id of the purifier one of our entities belongs to."""
+        ent = er.async_get(hass).async_get(entity_id)
+        dev_entry = dr.async_get(hass).async_get(ent.device_id) if ent and ent.device_id else None
+        device_id = next(
+            (ident for dom, ident in dev_entry.identifiers if dom == DOMAIN), None
+        ) if dev_entry else None
+        if not device_id:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="not_an_openix_purifier",
+                translation_placeholders={"entity_id": entity_id},
+            )
+        return device_id
+
     async def _svc_start_pairing(call: ServiceCall) -> None:
         hub = _loaded_hub()
         timeout_s = int(call.data.get("duration", DEFAULT_PAIRING_TIMEOUT_S))
+        entity_id = call.data.get("entity_id")
+        pair_again_id = _purifier_of(str(entity_id)) if entity_id else None
         try:
-            await hub.async_start_pairing(timeout_s=timeout_s)
+            await hub.async_start_pairing(timeout_s=timeout_s, pair_again_id=pair_again_id)
         except (OSError, CertProvisionError) as err:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
@@ -242,17 +259,7 @@ def _register_services(hass: HomeAssistant) -> None:
                 translation_domain=DOMAIN, translation_key="attribute_required"
             )
 
-        ent = er.async_get(hass).async_get(entity_id)
-        dev_entry = dr.async_get(hass).async_get(ent.device_id) if ent and ent.device_id else None
-        device_id = next(
-            (ident for dom, ident in dev_entry.identifiers if dom == DOMAIN), None
-        ) if dev_entry else None
-        if not device_id:
-            raise ServiceValidationError(
-                translation_domain=DOMAIN,
-                translation_key="not_an_openix_purifier",
-                translation_placeholders={"entity_id": entity_id},
-            )
+        device_id = _purifier_of(entity_id)
         try:
             confirmed = await hub.mqtt_server.async_send_command(device_id, attr, val)
         except ConnectionError as err:
@@ -276,7 +283,8 @@ def _register_services(hass: HomeAssistant) -> None:
             {
                 vol.Optional("duration", default=DEFAULT_PAIRING_TIMEOUT_S): vol.All(
                     vol.Coerce(int), vol.Range(min=60, max=1800)
-                )
+                ),
+                vol.Optional("entity_id"): cv.entity_id,
             }
         ),
     )

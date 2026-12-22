@@ -178,3 +178,88 @@ def test_forgetting_a_purifier_drops_its_pin_and_its_issued_certificates() -> No
     assert ledger.pin(DEV) is None and ledger.saved_pin(DEV) is None
     assert ledger.saved_pin("damaged") is None
     assert not ledger.was_issued(MAC) and ledger.was_issued(OTHER_MAC)
+
+
+# ------------------------------------------------------------------ pairing a known purifier again
+
+
+def next_fps(ledger: CertificateLedger) -> list[str]:
+    return [entry["fp"] for entry in ledger.saved_next(DEV)]
+
+
+def test_a_certificate_offered_to_a_known_purifier_becomes_its_pin_when_it_connects() -> None:
+    ledger = CertificateLedger()
+    ledger.load_pin(DEV, pin_dict("old"))
+    ledger.add_next(DEV, fp("a"), NOW)
+    ledger.add_next(DEV, fp("b"), NOW)
+    assert ledger.pin(DEV).fingerprint == fp("old")
+    assert next_fps(ledger) == [fp("a"), fp("b")]
+
+    assert ledger.bind(DEV, MAC, fp("a"), NOW)
+    assert ledger.saved_pin(DEV) == pin_dict("a")
+    assert ledger.saved_next(DEV) == []
+
+
+def test_only_the_newest_five_offered_certificates_are_kept() -> None:
+    ledger = CertificateLedger()
+    for n in range(6):
+        ledger.add_next(DEV, fp(str(n)), NOW)
+    assert next_fps(ledger) == [fp(str(n)) for n in range(1, 6)]
+
+
+def test_offered_certificates_survive_saving_and_a_new_window() -> None:
+    ledger = CertificateLedger()
+    ledger.add_next(DEV, fp("a"), NOW)
+    restarted = CertificateLedger()
+    restarted.load_pin(DEV, pin_dict("old"))
+    restarted.load_next(DEV, ledger.saved_next(DEV))
+    restarted.start_window()
+    assert restarted.bind(DEV, MAC, fp("a"), NOW)
+    assert restarted.pin(DEV).fingerprint == fp("a")
+    assert restarted.paired_now(DEV, MAC)
+
+
+@pytest.mark.parametrize("raw", [None, "text", 7, {"alg": "sha384"}, ["damaged", pin_dict("a", fp="zz")]])
+def test_damaged_offered_certificates_are_dropped(raw: object) -> None:
+    ledger = CertificateLedger()
+    ledger.load_next(DEV, raw)
+    assert ledger.saved_next(DEV) == []
+
+
+def test_unused_certificates_are_dropped_together_with_their_issue_record() -> None:
+    ledger = CertificateLedger()
+    ledger.load_pin(DEV, pin_dict("old"))
+    assert not ledger.drop_unused(DEV, MAC)
+    ledger.record_issued(MAC, fp("a"))
+    ledger.add_next(DEV, fp("a"), NOW)
+    assert ledger.drop_unused(DEV, MAC)
+    assert ledger.saved_next(DEV) == []
+    assert not ledger.bind(DEV, MAC, fp("a"), NOW)
+    assert ledger.pin(DEV).fingerprint == fp("old")
+
+
+def test_nothing_is_dropped_while_it_is_unknown_which_certificate_the_purifier_uses() -> None:
+    ledger = CertificateLedger()
+    ledger.load_pin(DEV, "damaged")
+    ledger.add_next(DEV, fp("a"), NOW)
+    assert not ledger.drop_unused(DEV, MAC)
+    assert next_fps(ledger) == [fp("a")]
+
+
+def test_a_purifier_counts_as_paired_now_only_with_a_certificate_from_this_window() -> None:
+    ledger = CertificateLedger()
+    ledger.load_pin(DEV, pin_dict("old"))
+    ledger.record_issued(MAC, fp("new"))
+    ledger.bind(DEV, MAC, fp("old"), NOW)
+    assert not ledger.paired_now(DEV, MAC)
+    ledger.bind(DEV, MAC, fp("new"), NOW)
+    assert ledger.paired_now(DEV, MAC)
+    ledger.start_window()
+    assert not ledger.paired_now(DEV, MAC)
+
+
+def test_forgetting_a_purifier_drops_the_certificates_offered_to_it() -> None:
+    ledger = CertificateLedger()
+    ledger.add_next(DEV, fp("a"), NOW)
+    ledger.forget(DEV, MAC)
+    assert ledger.saved_next(DEV) == []

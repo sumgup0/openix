@@ -68,6 +68,19 @@ def _http_json_response(status: int, reason: str, body: dict[str, Any]) -> bytes
     return headers + raw
 
 
+def _rejected_response() -> bytes:
+    """What Winix's own server answers for a purifier it does not know; the unit asks again."""
+    return _http_json_response(
+        200,
+        "OK",
+        {
+            "headers": {"resultCode": "F100", "resultMessage": "valid pairing info not found"},
+            "body": {},
+            "statusCode": 200,
+        },
+    )
+
+
 class OpenixAuthServer:
     """Temporary TLS 1.2 local /auth server started during purifier pairing."""
 
@@ -79,6 +92,7 @@ class OpenixAuthServer:
         port: int = 443,
         on_event: Callable[[str, str, dict[str, Any] | None], None] | None = None,
         on_issued: Callable[[str, str, str], Awaitable[None]] | None = None,
+        may_issue: Callable[[str, str], str | None] | None = None,
     ) -> None:
         self._certs = cert_store
         self.bind_host = bind_host
@@ -87,6 +101,9 @@ class OpenixAuthServer:
         # Awaited with (MAC, peer address, certificate PEM) before a certificate is sent. If it
         # raises, the purifier gets an error instead of a certificate nobody knows about.
         self._on_issued = on_issued
+        # Asked with (MAC, peer address) at both requests: why this MAC may not have a
+        # certificate now, or None when it may
+        self._may_issue = may_issue
         self._server: asyncio.AbstractServer | None = None
         self._tokens: dict[str, tuple[str, float]] = {}  # mac_upper -> (token, expires_at)
         self._active_writers: set[asyncio.StreamWriter] = set()
@@ -246,6 +263,17 @@ class OpenixAuthServer:
         """Drop a pending token: its purifier was removed and has to start over."""
         self._tokens.pop(mac_upper, None)
 
+    def _refused(self, mac_upper: str, peer_ip: str) -> bool:
+        refusal = self._may_issue(mac_upper, peer_ip) if self._may_issue is not None else None
+        if refusal is None:
+            return False
+        self._emit(
+            "warning",
+            f"Purifier {_format_mac(mac_upper)} ({peer_ip}) was not given a certificate: {refusal}.",
+            {"stage": "issue_refused", "mac": mac_upper, "ip": peer_ip},
+        )
+        return True
+
     async def _route_request(self, path: str, peer_ip: str) -> bytes:
         now = time.monotonic()
 
@@ -253,6 +281,8 @@ class OpenixAuthServer:
         m_tok = _TOKEN_PATH_RE.match(path)
         if m_tok:
             mac_upper = m_tok.group(1).upper()
+            if self._refused(mac_upper, peer_ip):
+                return _rejected_response()
             # Repeat requests inside the token's lifetime get the same token with its original
             # expiry. Minting a fresh one each time let any LAN host invalidate the token a real
             # purifier was about to present, blocking its pairing for as long as it kept asking.
@@ -282,6 +312,8 @@ class OpenixAuthServer:
         if m_auth:
             mac_upper = m_auth.group(1).upper()
             supplied = m_auth.group(2)
+            if self._refused(mac_upper, peer_ip):
+                return _rejected_response()
             expected = self._tokens.get(mac_upper)
             if not expected or expected[1] < now or not secrets.compare_digest(expected[0], supplied):
                 self._emit(
@@ -289,18 +321,7 @@ class OpenixAuthServer:
                     f"Purifier {_format_mac(mac_upper)} ({peer_ip}) sent invalid or expired setup token.",
                     {"stage": "auth_rejected", "mac": mac_upper, "ip": peer_ip},
                 )
-                return _http_json_response(
-                    200,
-                    "OK",
-                    {
-                        "headers": {
-                            "resultCode": "F100",
-                            "resultMessage": "valid pairing info not found",
-                        },
-                        "body": {},
-                        "statusCode": 200,
-                    },
-                )
+                return _rejected_response()
 
             # One-time token consumed; mint 25-year local mTLS device cert + PKCS#1 private key
             del self._tokens[mac_upper]
