@@ -68,7 +68,7 @@ from .hub import (
     pick_free_port,
     purifier_device_entry,
 )
-from .provisioning import pair_commands
+from .provisioning import helper_digests, pair_commands
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -848,7 +848,17 @@ class OpenixOptionsFlow(OptionsFlow):
         ha_base = _ha_base_url(self.hass)
         hub = self._get_hub()
         key = hub.window_key if hub is not None else None
-        mac_cmd, win_cmd = pair_commands(ha_base, key)
+        digests = (
+            helper_digests(
+                broker_host=hub.cert_store.broker_host,
+                auth_url=hub.auth_url,
+                mqtt_port=hub.mqtt_port,
+                key_required=key is not None,
+            )
+            if hub is not None and hub.cert_store.broker_host
+            else None
+        )
+        mac_cmd, win_cmd = pair_commands(ha_base, key, digests)
         # A browser keeps what follows # to itself; the page's own script reads it there
         pair_url = f"{ha_base}{PAIR_PAGE_PATH}" + (f"#{key}" if key else "")
         return {"pair_url": pair_url, "mac_cmd": mac_cmd, "win_cmd": win_cmd}

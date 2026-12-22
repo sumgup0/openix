@@ -9,10 +9,12 @@ Serves three Home Assistant HTTP views:
 
 from __future__ import annotations
 
+import hashlib
 import html
 import ipaddress
 import json
 import re
+from typing import NamedTuple
 
 from aiohttp import web
 
@@ -72,8 +74,70 @@ def mac_tail(mac: str) -> str:
 _KEY_PLACEHOLDER = "KEY_FROM_HOME_ASSISTANT"
 
 
-def pair_commands(ha_base: str, window_key: str | None = None) -> tuple[str, str]:
+# Asks the helper views for the helper as it was hashed: without the status address, which
+# depends on how the request arrives (scheme, Host, a proxy in between).
+PINNED_QUERY = "pinned"
+
+
+class HelperDigests(NamedTuple):
+    """SHA-384 (lower-case hex) of each helper as served with `?pinned`."""
+
+    py: str
+    ps1: str
+
+
+def helper_digests(
+    *, broker_host: str, auth_url: str, mqtt_port: int, key_required: bool
+) -> HelperDigests:
+    """What the one-liners must find in the file they downloaded before they run it.
+
+    The commands are shown by the logged-in wizard or the pairing page; the download may cross a
+    connection nobody can vouch for (plain http, or https with a self-signed certificate that
+    the download tools refuse). With the hash in the command, whoever can alter the download
+    can no longer alter what runs. Somebody who can alter the page that shows the command
+    still can; that is the same as before.
+    """
+    return HelperDigests(
+        py=_sha384(
+            render_pair_script(
+                broker_host=broker_host,
+                auth_url=auth_url,
+                mqtt_port=mqtt_port,
+                key_required=key_required,
+            )
+        ),
+        ps1=_sha384(
+            render_pair_ps1(
+                broker_host=broker_host,
+                auth_url=auth_url,
+                mqtt_port=mqtt_port,
+                key_required=key_required,
+            )
+        ),
+    )
+
+
+def _sha384(text: str) -> str:
+    return hashlib.sha384(text.encode("utf-8")).hexdigest()
+
+
+_NOT_OFFERED = "The downloaded helper is not the one Home Assistant offered. Nothing was run. Copy the command again."
+# Exit status 1 unless the file (argv 1) has the SHA-384 in argv 2. python3 is needed anyway.
+_PY_HASH_CHECK = (
+    "import hashlib,sys;"
+    'sys.exit(hashlib.sha384(open(sys.argv[1],"rb").read()).hexdigest()!=sys.argv[2])'
+)
+
+
+def pair_commands(
+    ha_base: str, window_key: str | None = None, digests: HelperDigests | None = None
+) -> tuple[str, str]:
     """One copy-paste command per OS: download the helper to a temp file and run it.
+
+    With `digests` the download skips the certificate check and the file is run only if its
+    SHA-384 matches (see `helper_digests`); the status address is then passed as an argument,
+    because the pinned helper has none of its own. Without them (no hub to render for) the
+    commands rely on the connection, as they always did.
 
     `window_key` goes only into what the logged-in wizard shows: this module's views answer
     without a login, so neither the page nor the helpers they serve may contain it.
@@ -83,30 +147,57 @@ def pair_commands(ha_base: str, window_key: str | None = None) -> tuple[str, str
     """
     base = ha_base.rstrip("/")
     # The URL is always a single-quoted literal, so nothing in it can end the argument or expand.
-    script_url = _sh_single_quoted(f"{base}{PAIR_SCRIPT_PATH}")
-    ps1_url = _ps_single_quoted(f"{base}{PAIR_PS1_PATH}")
+    pinned = f"?{PINNED_QUERY}" if digests is not None else ""
+    script_url = _sh_single_quoted(f"{base}{PAIR_SCRIPT_PATH}{pinned}")
+    ps1_url = _ps_single_quoted(f"{base}{PAIR_PS1_PATH}{pinned}")
+    status_url = f"{base}{PAIR_STATUS_PATH}"
     # /tmp is shared: mktemp creates an owner-only file under a name nobody can prepare in advance
     # (the template must end in the X's for macOS), and -I keeps python3 from importing modules
     # that someone else left next to it. The trap removes the file, also after Ctrl-C (INT is named
     # because not every shell runs the EXIT trap then); the subshell keeps it out of the user's
     # shell and returns the status of the step that failed.
+    mac_key = f" --window-key {window_key}" if window_key else ""
+    if digests is None:
+        mac_run = f'curl -fsSL {script_url} -o "$f" && python3 -I "$f"{mac_key}'
+    else:
+        # -k: the hash vouches for the file, so a self-signed certificate must not stop the
+        # download. The check is its own group, so its message is not printed when curl failed.
+        mac_run = (
+            f'curl -fsSLk {script_url} -o "$f" && '
+            f"{{ python3 -I -c '{_PY_HASH_CHECK}' \"$f\" {digests.py} || "
+            f"{{ echo '{_NOT_OFFERED}' >&2; false; }}; }} && "
+            f'python3 -I "$f" --status-url {_sh_single_quoted(status_url)}{mac_key}'
+        )
     mac = (
         '(f="$(mktemp "${TMPDIR:-/tmp}/openix_pair.XXXXXX")" && '
         """trap 'rm -f "$f"' EXIT INT && """
-        f'curl -fsSL {script_url} -o "$f" && python3 -I "$f"'
-        + (f" --window-key {window_key})" if window_key else ")")
+        f"{mac_run})"
     )
     # The same for Windows: a random name, and New-Item without -Force fails if it is taken. It must
     # end in .ps1 for -File. Stop makes a failed step end the command instead of running whatever is
     # in the file; & { } keeps that setting and $f out of the user's session. finally also runs
     # after Ctrl-C. The block always sets $? to True, so cmd reports the helper's status once more.
+    win_key = f" -WindowKey {window_key}" if window_key else ""
+    if digests is None:
+        win_get = f"irm '{ps1_url}' -OutFile $f; "
+        win_args = win_key
+    else:
+        # curl.exe (in Windows since 10 1803) and not irm: Windows PowerShell 5.1 has no way to
+        # skip the certificate check for one request. A native program's failure is not an
+        # error to PowerShell, hence the explicit throw. -ne compares without regard to case.
+        win_get = (
+            f"curl.exe -fsSLk -o $f '{ps1_url}'; "
+            "if ($LASTEXITCODE) { throw 'Could not download the pairing helper from Home Assistant.' }; "
+            f"if ((Get-FileHash -LiteralPath $f -Algorithm SHA384).Hash -ne '{digests.ps1}') "
+            f"{{ throw '{_NOT_OFFERED}' }}; "
+        )
+        win_args = f" -StatusUrl '{_ps_single_quoted(status_url)}'{win_key}"
     win = (
         "& { $ErrorActionPreference='Stop'; "
         '$f="$env:TEMP\\openix_pair.$([guid]::NewGuid()).ps1"; $null=New-Item $f -ItemType File; '
-        f"try {{ irm '{ps1_url}' -OutFile $f; "
-        "powershell -NoProfile -ExecutionPolicy Bypass -File $f"
-        + (f" -WindowKey {window_key}" if window_key else "")
-        + " } finally { Remove-Item -LiteralPath $f } }; cmd /c exit $LASTEXITCODE"
+        f"try {{ {win_get}"
+        f"powershell -NoProfile -ExecutionPolicy Bypass -File $f{win_args}"
+        " } finally { Remove-Item -LiteralPath $f } }; cmd /c exit $LASTEXITCODE"
     )
     return mac, win
 
@@ -1434,6 +1525,13 @@ def render_pair_ps1(
     )
 
 
+def _status_url_for(request: web.Request) -> str:
+    """The status address a served helper gets: none when it was asked for as hashed."""
+    if PINNED_QUERY in request.query:
+        return ""
+    return f"{request.scheme}://{request.host}{PAIR_STATUS_PATH}"
+
+
 class OpenixPairPs1View(HomeAssistantView):
     """Serves the zero-install Windows PowerShell pairing script."""
 
@@ -1460,7 +1558,7 @@ class OpenixPairPs1View(HomeAssistantView):
             broker_host=hub.cert_store.broker_host,
             auth_url=hub.auth_url,
             mqtt_port=hub.mqtt_port,
-            status_url=f"{request.scheme}://{request.host}{PAIR_STATUS_PATH}",
+            status_url=_status_url_for(request),
             key_required=hub.window_key is not None,
         )
         return web.Response(
@@ -1496,7 +1594,7 @@ class OpenixPairScriptView(HomeAssistantView):
             broker_host=hub.cert_store.broker_host,
             auth_url=hub.auth_url,
             mqtt_port=hub.mqtt_port,
-            status_url=f"{request.scheme}://{request.host}{PAIR_STATUS_PATH}",
+            status_url=_status_url_for(request),
             key_required=hub.window_key is not None,
         )
         return web.Response(
@@ -1582,17 +1680,30 @@ class OpenixPairPageView(HomeAssistantView):
         ha_base = f"{request.scheme}://{request.host}"
         # Whether a key is needed is no secret; the key itself is never sent from here
         key_required = bool(hub.get_pairing_snapshot().get("window_key_required"))
-        mac_cmd, win_cmd = pair_commands(ha_base, _KEY_PLACEHOLDER if key_required else None)
-        # Over plain http (Home Assistant's LAN default) the script the commands download, which
-        # then asks for the Wi-Fi password, travels unencrypted. This page arrives over the same
-        # channel, so integrity cannot be fixed in-band; pairing must still work there, so say so.
+        digests = (
+            helper_digests(
+                broker_host=hub.cert_store.broker_host,
+                auth_url=hub.auth_url,
+                mqtt_port=hub.mqtt_port,
+                key_required=key_required,
+            )
+            if hub.cert_store.broker_host
+            else None
+        )
+        mac_cmd, win_cmd = pair_commands(
+            ha_base, _KEY_PLACEHOLDER if key_required else None, digests
+        )
+        # Over plain http (Home Assistant's LAN default) this page travels unencrypted. The commands
+        # carry the hash of the script they download, but they arrive with the page, so integrity
+        # cannot be fixed in-band; pairing must still work there, so say so.
         http_warning = (
             ""
             if request.scheme == "https"
             else '<div id="http-warning" class="warning"><strong>Unencrypted connection.</strong> '
-            "This page was opened over plain http, so the commands below download the pairing script "
-            "over an unencrypted connection. Anyone on the same network could alter it before it runs "
-            "and asks for your Wi-Fi password. Use them only on a network you trust, or open Home "
+            "This page was opened over plain http, so it and the commands below arrived over an "
+            "unencrypted connection. The commands check the pairing script they download, but anyone "
+            "on the same network could have altered this page, and with it the commands, before a "
+            "script asks for your Wi-Fi password. Use them only on a network you trust, or open Home "
             "Assistant by its https address and come back to this page.</div>"
         )
         broker_host = html.escape(hub.cert_store.broker_host or "(not configured)")
