@@ -415,8 +415,13 @@ class AcmeClient:
                 )
             order = json.loads(f_raw.decode("utf-8"))
 
+        # The order is polled at least once: slow finalize retries can use up the deadline although
+        # AWS accepted the order, and only a poll can tell whether it has been signed by then. The
+        # deadline itself is not extended. Keep in step with custom_components/openix/acme.py and
+        # relay/worker/src/index.js.
+        polled = False
         while order.get("status") in ("pending", "processing", "ready"):
-            if loop.time() > deadline:
+            if polled and loop.time() > deadline:
                 raise AcmeError(f"Timed out waiting for ACME order for {hostname} to complete")
             await asyncio.sleep(2.0)
             if not order_url:
@@ -425,6 +430,7 @@ class AcmeClient:
             if p_status != 200:
                 raise AcmeError(f"ACME order poll failed ({p_status}): {p_raw.decode('utf-8', 'replace')[:300]}")
             order = json.loads(p_raw.decode("utf-8"))
+            polled = True
 
         if order.get("status") != "valid" or not order.get("certificate"):
             raise AcmeError(f"ACME order did not succeed: {order}")
