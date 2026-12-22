@@ -39,7 +39,8 @@ _MAX_PENDING_TOKENS = 64  # LAN noise must not be able to grow the token table w
 # time in the wizard, each unit makes two short connections one after the other, and the listener
 # exists only while a pairing window is open: 8 handshakes per address is still four units behind
 # one router with a stale attempt each. No client certificate is asked for here, so a finished
-# handshake proves nothing; what frees those connections is the 15 s request timeout.
+# handshake proves nothing; what frees those connections is the 15 s request timeout and, for a
+# client that got its answer but never closes, `SOCKET_CLOSE_TIMEOUT_S` (asyncio waits 30 s).
 AUTH_LIMITS = ListenerLimits(
     connections=32, connections_per_host=16, handshakes=16, handshakes_per_host=8
 )
@@ -213,6 +214,7 @@ class OpenixAuthServer:
             ssl_ctx=ssl_ctx,
             handler=self._handle_client,
             handshake_timeout_s=DEFAULT_HANDSHAKE_TIMEOUT_S,
+            shutdown_timeout_s=SOCKET_CLOSE_TIMEOUT_S,
         )
         if task is not None:
             self._tasks.add(task)
