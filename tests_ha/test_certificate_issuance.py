@@ -17,6 +17,7 @@ from pytest_homeassistant.components.diagnostics import get_diagnostics_for_conf
 
 from custom_components.openix.certs import certificate_fingerprint
 from custom_components.openix.const import DOMAIN, STATE_STORAGE_KEY, STATE_STORAGE_VERSION
+from custom_components.openix import hub as hub_module
 from custom_components.openix.hub import OpenixHub
 
 
@@ -297,6 +298,54 @@ async def test_the_second_address_warning_goes_once_the_purifier_is_paired_witho
     await purifier.drop()
     await purifier.connect()
     await wait_for(lambda: _second_address_issue(hass) is None, message="warning cleared")
+    await hub.async_stop_pairing()
+
+
+def _contest(hub: OpenixHub, mac: str) -> None:
+    """A second address asks for a MAC the first one already reserved."""
+    hub._ledger.claim(mac, FIRST)
+    assert hub._issue_refusal(mac, SECOND) is not None
+
+
+async def test_a_new_window_drops_the_warning_for_a_mac_that_never_became_a_purifier(
+    hass: HomeAssistant, hub: OpenixHub
+) -> None:
+    await hub.async_start_pairing()
+    _contest(hub, "112233445566")  # anybody can name any MAC
+    await hub.async_stop_pairing()
+    assert _second_address_issue(hass) is not None
+    await hub.async_start_pairing()
+    assert _second_address_issue(hass) is None
+    await hub.async_stop_pairing()
+
+
+async def test_only_the_newest_sixteen_contested_macs_are_kept(
+    hass: HomeAssistant, hub: OpenixHub
+) -> None:
+    await hub.async_start_pairing()
+    macs = [f"{n:012X}" for n in range(17)]
+    for mac in macs:
+        _contest(hub, mac)
+    await hub.async_stop_pairing()
+    assert list(hub._contested) == macs[1:]
+
+
+async def test_one_window_gives_certificates_for_a_limited_number_of_macs(
+    hass: HomeAssistant, hub: OpenixHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Any device can ask for any MAC, and every one served costs a key generation and a record
+    monkeypatch.setattr(hub_module, "MAX_MACS_PER_WINDOW", 2, raising=False)
+    await hub.async_start_pairing()
+    macs = [f"0A00000000{n:02X}" for n in range(3)]
+    assert await _ask(hub, FIRST, macs[0]) is not None
+    assert await _ask(hub, FIRST, macs[1]) is not None
+    assert await _ask(hub, FIRST, macs[2]) is None
+    assert await _ask(hub, FIRST, macs[0]) is not None  # one already served may ask again
+    assert len(hub._ledger._claims) == 2 and len(hub._ledger._issued) == 2
+    assert any(event["meta"].get("stage") == "window_full" for event in hub._pairing_events)
+    await hub.async_stop_pairing()
+    await hub.async_start_pairing()  # a fresh window starts counting again
+    assert await _ask(hub, FIRST, macs[2]) is not None
     await hub.async_stop_pairing()
 
 
