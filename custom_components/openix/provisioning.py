@@ -1152,10 +1152,13 @@ function Get-HomeSsid {
 # Assistant often has a self-signed certificate, the status holds nothing secret, and it only
 # decides which message is shown. curl.exe (in Windows since 10 1803) because Windows PowerShell
 # 5.1 cannot skip the check for one request; without it, the checked request is all there is.
+# Looked for at its fixed place and not with Get-Command: for a command that does not exist,
+# Get-Command first analyses every installed module, about a second each time this is called.
 function Get-PairStatus([string]$url) {
     try {
-        if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
-            $raw = & curl.exe -k -s -f --max-time 4 $url 2>$null
+        $curl = if ($env:SystemRoot) { Join-Path $env:SystemRoot 'System32\curl.exe' } else { '' }
+        if ($curl -and (Test-Path -LiteralPath $curl)) {
+            $raw = & $curl -k -s -f --max-time 4 $url 2>$null
             $failed = $LASTEXITCODE -ne 0
             $global:LASTEXITCODE = 0  # or a failed request would end up as this helper's exit status
             if ($failed) { return $null }

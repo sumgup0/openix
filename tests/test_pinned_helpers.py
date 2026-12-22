@@ -215,6 +215,9 @@ def test_ps1_helper_reads_the_status_from_a_home_assistant_with_a_self_signed_ce
     script = render_pair_ps1(**SETTINGS)
     function = re.search(r"^function Get-PairStatus\(.*?^}\n", script, re.S | re.M)
     assert function is not None
+    # Looking a missing command up costs about a second (module analysis), on every status request
+    # and before the first step: on Linux, without curl.exe, that broke the helper's timing in CI.
+    assert "Get-Command" not in function.group(0)
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802
