@@ -22,7 +22,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
 
-from .auth_server import OpenixAuthServer
+from .auth_server import OpenixAuthServer, Refusal
 from .certs import (
     CertStatus,
     OpenixCertStore,
@@ -50,7 +50,11 @@ from .const import (
     STATE_STORAGE_VERSION,
 )
 from .issuance import CertificateLedger, CertificatePin
-from .issues import async_update_broker_issue, async_update_certificate_issue
+from .issues import (
+    async_update_broker_issue,
+    async_update_certificate_issue,
+    async_update_second_address_issue,
+)
 from .mqtt_server import (
     OpenixCommandError,
     OpenixDevice,
@@ -326,6 +330,7 @@ class OpenixHub:
             on_event=self._record_pairing_event,
             on_issued=self._async_on_certificate_issued,
             may_issue=self._issue_refusal,
+            on_minting=lambda mac, peer_ip: self._ledger.claim(_normalize_mac(mac), peer_ip),
         )
         self._ledger = CertificateLedger()
 
@@ -343,6 +348,11 @@ class OpenixHub:
         self._pairing_known_ids: set[str] = set()
         # The one purifier the current window is for, or None when it is for new ones
         self._pair_again_id: str | None = None
+        # Paired purifiers that asked in the current window for new ones: device id -> address
+        self.refused_known: dict[str, str] = {}
+        # MACs a second address asked for: in the current window, and those not settled yet
+        self._contested_now: set[str] = set()
+        self._contested: dict[str, None] = {}
         self._newly_paired_ids: list[str] = []
         self._pairing_changed = asyncio.Event()
         # Repair-issue bookkeeping: what the renewal loop and renewals have seen going wrong
@@ -417,6 +427,7 @@ class OpenixHub:
             self._arm_grace_timer(dev)
         self._renewal_task = asyncio.create_task(self._renewal_loop())
         self._update_issues()
+        async_update_second_address_issue(self.hass, self._contested)
 
     async def async_stop(self) -> None:
         """Stop background tasks, close local mTLS listeners, and flush saved state."""
@@ -643,25 +654,43 @@ class OpenixHub:
         mac = _normalize_mac(mac)
         fingerprint = certificate_fingerprint(ssl.PEM_cert_to_DER_cert(cert_pem))
         self._ledger.record_issued(mac, fingerprint)
-        known_id = self._pair_again_id or next(
-            (dev.device_id for dev in self.devices.values() if _normalize_mac(dev.mac_hint) == mac),
-            None,
-        )
-        if known_id is not None:
+        if self._pair_again_id is not None:
             # Saved before the purifier gets it: it may connect with it after a restart. Home
             # Assistant's Store logs a failed write and does not report it, so on a full disk
             # this can be lost; pairing the purifier again repairs that.
-            self._ledger.add_next(known_id, fingerprint, _utc_now())
+            self._ledger.add_next(self._pair_again_id, fingerprint, _utc_now())
             await self._async_save_states()
 
-    def _issue_refusal(self, mac: str, peer_ip: str) -> str | None:
-        """Why the pairing server may not give this MAC a certificate now, or None."""
+    def _issue_refusal(self, mac: str, peer_ip: str) -> Refusal | None:
+        """Why the pairing server may not give this MAC a certificate now, or None.
+
+        Anyone on the network can ask for any MAC, so a purifier that is already paired gets a
+        new certificate only in a window the user opened for it.
+        """
+        mac = _normalize_mac(mac)
+        holder = self._ledger.claimed_by(mac)
+        if holder is not None and holder != peer_ip:
+            # Either address may be the real purifier, and only the user can find out
+            self._contested_now.add(mac)
+            self._contested[mac] = None
+            async_update_second_address_issue(self.hass, self._contested)
+            return Refusal("second_address", f"{holder} already asked for the same purifier")
+
+        known = next(
+            (dev for dev in self.devices.values() if _normalize_mac(dev.mac_hint) == mac), None
+        )
+        if known is not None and self._ledger.paired_now(known.device_id, mac):
+            return Refusal("already_paired", "it was already paired while this window was open")
         if self._pair_again_id is None:
+            if known is None:
+                return None
+            self.refused_known[known.device_id] = peer_ip
+            return Refusal(
+                "already_paired", "it is already paired; to pair it again, use Re-pair a Purifier"
+            )
+        if known is not None and known.device_id == self._pair_again_id:
             return None
-        dev = self.devices.get(self._pair_again_id)
-        if dev is not None and _normalize_mac(dev.mac_hint) == _normalize_mac(mac):
-            return None
-        return "this window is open for pairing another purifier again"
+        return Refusal("other_purifier", "this window is open for pairing another purifier again")
 
     def pair_again_ids(self) -> list[str]:
         """Purifiers that can be paired again (their MAC decides who may have a certificate)."""
@@ -687,6 +716,8 @@ class OpenixHub:
             # A fresh window; extending a running one keeps what was paired in it
             self._newly_paired_ids.clear()
             self._ledger.start_window()
+            self.refused_known.clear()
+            self._contested_now.clear()
             self._pairing_known_ids = set(self.devices)
         if self._pairing_timeout_task is not None:
             self._pairing_timeout_task.cancel()
@@ -905,6 +936,8 @@ class OpenixHub:
         # First, so that it cannot rejoin while its session is still being closed
         self._ledger.forget(device_id, mac)
         self.auth_server.forget_mac(mac)
+        self.refused_known.pop(device_id, None)
+        self._settle_second_address(mac)
         if device_id in self._newly_paired_ids:
             # Paired again in this window, it has to be announced again
             self._newly_paired_ids.remove(device_id)
@@ -917,6 +950,12 @@ class OpenixHub:
         await self._async_save_states()
         async_dispatcher_send(self.hass, SIGNAL_DEVICE_REMOVED, device_id)
 
+    def _settle_second_address(self, mac: str) -> None:
+        self._contested_now.discard(mac)
+        if mac in self._contested:
+            del self._contested[mac]
+            async_update_second_address_issue(self.hass, self._contested)
+
     def _on_pairing_device_connected(self, dev: OpenixDevice) -> None:
         if not self.pairing_active:
             return
@@ -926,6 +965,9 @@ class OpenixHub:
         if not (is_new or reissued):
             # An already-paired purifier merely reconnected while the window was open
             return
+        mac = _normalize_mac(dev.mac_hint)
+        if mac not in self._contested_now:
+            self._settle_second_address(mac)
         label = dev.mac_hint or dev.device_id
         if dev.device_id not in self._newly_paired_ids:
             self._newly_paired_ids.append(dev.device_id)

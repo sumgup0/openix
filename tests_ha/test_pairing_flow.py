@@ -379,3 +379,35 @@ async def test_the_added_screen_lists_everything_that_joined_while_the_window_wa
     assert result["step_id"] == "pair_next"
     assert result["description_placeholders"]["joined"] == "Bedroom purifier (5566), Winix C545 2211 (2211)"
     options.async_abort(flow_id)
+
+
+async def test_pair_new_names_the_paired_purifier_that_asked_and_leads_to_re_pairing_it(
+    hass: HomeAssistant, config_entry, hub, wizard, options, new_unit
+) -> None:
+    # Paired and named in this very wizard run, then the helper is run for it once more
+    flow_id, _result = await wizard()
+    await _pair(new_unit, hub)
+    await _advance(hass, flow_id)
+    await options.async_configure(flow_id, {"name": "Bedroom purifier"})
+    await hub.async_stop_pairing()
+    result = await _select(options, flow_id, "pair_purifier")
+    assert result["type"] is FlowResultType.SHOW_PROGRESS
+    reply = await new_unit._auth_get(hub.auth_port, f"/auth/register/token/{new_unit.mac}")
+    assert reply["headers"]["resultCode"] == "F100"
+    await hub.async_stop_pairing()
+
+    result = await _advance(hass, flow_id)
+    assert result["type"] is FlowResultType.MENU
+    assert result["step_id"] == "paired_purifier_asked"
+    assert result["menu_options"] == ["pair_again", "pair_purifier", "pair_finish"]
+    assert result["description_placeholders"] == {
+        "purifiers": "Bedroom purifier (5566) at 127.0.0.1"
+    }
+
+    result = await _select(options, flow_id, "pair_again")
+    assert result["progress_action"] == "wait_for_purifier_again"
+    await new_unit.drop()
+    await _pair(new_unit, hub)
+    result = await _advance(hass, flow_id)
+    assert result["step_id"] == "pair_again_done"
+    options.async_abort(flow_id)

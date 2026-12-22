@@ -263,3 +263,19 @@ def test_forgetting_a_purifier_drops_the_certificates_offered_to_it() -> None:
     ledger.add_next(DEV, fp("a"), NOW)
     ledger.forget(DEV, MAC)
     assert ledger.saved_next(DEV) == []
+
+
+# ------------------------------------------------------------------ who asked first
+
+
+def test_the_first_address_keeps_the_mac_until_a_new_window_or_removal() -> None:
+    ledger = CertificateLedger()
+    assert ledger.claimed_by(MAC) is None
+    ledger.claim(MAC, "10.0.0.5")
+    ledger.claim(MAC, "10.0.0.6")
+    assert ledger.claimed_by(MAC) == "10.0.0.5"
+    ledger.forget(DEV, MAC)
+    assert ledger.claimed_by(MAC) is None
+    ledger.claim(MAC, "10.0.0.6")
+    ledger.start_window()
+    assert ledger.claimed_by(MAC) is None

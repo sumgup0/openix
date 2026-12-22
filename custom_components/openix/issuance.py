@@ -73,6 +73,7 @@ class CertificateLedger:
         # Device id -> certificates offered while pairing it again, newest last. Unlike `_issued`
         # these are saved: the purifier may already use one when Home Assistant restarts.
         self._next: dict[str, list[CertificatePin]] = {}
+        self._claims: dict[str, str] = {}  # MAC -> address that got a certificate for it first
 
     def start_window(self) -> None:
         """A fresh pairing window: what earlier ones issued no longer counts.
@@ -81,6 +82,14 @@ class CertificateLedger:
         window closed is still recognised as re-paired.
         """
         self._issued.clear()
+        self._claims.clear()
+
+    def claim(self, mac: str, address: str) -> None:
+        """This address is about to get a certificate for this MAC. The first one keeps it."""
+        self._claims.setdefault(mac, address)
+
+    def claimed_by(self, mac: str) -> str | None:
+        return self._claims.get(mac)
 
     def record_issued(self, mac: str, fingerprint: str) -> None:
         self._issued[mac] = [*self._issued.get(mac, []), fingerprint][-MAX_ISSUED_PER_MAC:]
@@ -165,3 +174,4 @@ class CertificateLedger:
         self._unreadable.pop(device_id, None)
         self._next.pop(device_id, None)
         self._issued.pop(mac, None)
+        self._claims.pop(mac, None)

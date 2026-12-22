@@ -10,12 +10,13 @@ from typing import Any
 import pytest
 from conftest import async_setup_openix
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.setup import async_setup_component
 from openix_harness import DEVICE_ID, MAC, FakePurifier, Pki, wait_for
 from pytest_homeassistant.components.diagnostics import get_diagnostics_for_config_entry
 
 from custom_components.openix.certs import certificate_fingerprint
-from custom_components.openix.const import STATE_STORAGE_KEY, STATE_STORAGE_VERSION
+from custom_components.openix.const import DOMAIN, STATE_STORAGE_KEY, STATE_STORAGE_VERSION
 from custom_components.openix.hub import OpenixHub
 
 
@@ -103,7 +104,7 @@ async def test_a_re_paired_purifier_is_pinned_to_the_new_certificate_once_it_con
     old = _record(hass_storage)["cert"]
     await purifier.drop()
 
-    await hub.async_start_pairing()
+    await hub.async_start_pairing(pair_again_id=DEVICE_ID)
     await purifier.provision(hub.auth_port)
     assert hub._ledger.saved_pin(DEVICE_ID) == old  # issued, not yet used
     if not window_open_on_connect:
@@ -180,15 +181,136 @@ async def test_the_pairing_list_forgets_a_purifier_removed_during_the_window(
 
 
 async def test_removing_a_purifier_cancels_the_pairing_it_had_started(
-    hass: HomeAssistant, hub: OpenixHub, online
+    hass: HomeAssistant, hub: OpenixHub, purifier: FakePurifier
 ) -> None:
-    purifier: FakePurifier = await online(A02="1")
     await hub.async_start_pairing()
     try:
+        await purifier.provision(hub.auth_port)
         path = f"/auth/register/token/{MAC}"
         token = (await purifier._auth_get(hub.auth_port, path))["body"]["token"]
+        await purifier.connect()
+        await wait_for(lambda: DEVICE_ID in hub.devices, message="paired")
         await hub.async_forget_device(DEVICE_ID)
         reply = await purifier._auth_get(hub.auth_port, f"/auth/register/auth/{MAC}/{token}")
         assert reply["headers"]["resultCode"] == "F100"
     finally:
         await hub.async_stop_pairing()
+
+
+# ------------------------------------------------------------------ who may have a certificate
+
+FIRST, SECOND = "10.0.0.5", "10.0.0.6"
+
+
+async def _ask(hub: OpenixHub, address: str, mac: str = MAC) -> dict | None:
+    """Both /auth requests as a device at `address` would make them; None when refused."""
+
+    async def get(path: str) -> dict:
+        reply = await hub.auth_server._route_request(path, address)
+        return json.loads(reply.split(b"\r\n\r\n", 1)[1])
+
+    token = (await get(f"/auth/register/token/{mac}"))["body"].get("token")
+    if token is None:
+        return None
+    return (await get(f"/auth/register/auth/{mac}/{token}"))["body"] or None
+
+
+def _use(purifier: FakePurifier, body: dict) -> None:
+    purifier._credentials = (body["deviceCert"], body["privateKey"])
+
+
+def _second_address_issue(hass: HomeAssistant) -> ir.IssueEntry | None:
+    return ir.async_get(hass).async_get_issue(DOMAIN, "pairing_second_address")
+
+
+async def test_a_window_for_a_new_purifier_issues_nothing_for_a_paired_one(
+    hass: HomeAssistant, hass_storage, hub: OpenixHub, online
+) -> None:
+    purifier: FakePurifier = await online(A02="1")
+    before = _record(hass_storage)["cert"]
+    await hub.async_start_pairing()
+    assert await _ask(hub, SECOND) is None
+    assert await _ask(hub, SECOND, "112233445566") is not None  # new ones are still served
+    assert hub.get_pairing_snapshot()["events"][-3]["meta"]["stage"] == "already_paired"
+    assert hub.refused_known == {DEVICE_ID: SECOND}
+    assert _second_address_issue(hass) is None  # nobody was given anything to compete for
+    await hub.async_stop_pairing()
+    assert purifier.connected
+    assert _record(hass_storage)["cert"] == before and "next_certs" not in _record(hass_storage)
+
+    await hub.async_start_pairing()
+    assert hub.refused_known == {}
+    await hub.async_stop_pairing()
+
+
+async def test_the_same_address_may_ask_again_until_it_has_connected(
+    hass: HomeAssistant, hub: OpenixHub, purifier: FakePurifier
+) -> None:
+    await hub.async_start_pairing()
+    lost = await _ask(hub, FIRST)
+    again = await _ask(hub, FIRST)
+    assert lost and again and lost["deviceCert"] != again["deviceCert"]
+    _use(purifier, lost)  # whichever reply arrived is good
+    await purifier.connect()
+    await wait_for(lambda: hub.get_pairing_snapshot()["newly_paired"] == [DEVICE_ID])
+    assert await _ask(hub, FIRST) is None
+    assert hub.refused_known == {}  # it was just paired: nothing for the user to do
+    assert _second_address_issue(hass) is None
+    await hub.async_stop_pairing()
+
+
+@pytest.mark.parametrize("connected_first", [True, False])
+async def test_a_second_address_asking_for_the_same_mac_is_refused_and_reported(
+    hass: HomeAssistant, hub: OpenixHub, purifier: FakePurifier, connected_first: bool
+) -> None:
+    await hub.async_start_pairing()
+    body = await _ask(hub, FIRST)
+    assert body
+    _use(purifier, body)
+    if connected_first:
+        await purifier.connect()
+        await wait_for(lambda: DEVICE_ID in hub.devices)
+    assert await _ask(hub, SECOND) is None
+    issue = _second_address_issue(hass)
+    assert issue is not None and issue.translation_placeholders == {"purifiers": MAC[-4:]}
+    if not connected_first:
+        await purifier.connect()
+        await wait_for(lambda: hub.get_pairing_snapshot()["newly_paired"] == [DEVICE_ID])
+    await hub.async_stop_pairing()
+    assert _second_address_issue(hass) is not None  # the one that connected may be the wrong one
+
+
+async def test_the_second_address_warning_goes_once_the_purifier_is_paired_without_a_rival(
+    hass: HomeAssistant, hub: OpenixHub, online
+) -> None:
+    purifier: FakePurifier = await online(A02="1")
+    await hub.async_start_pairing(pair_again_id=DEVICE_ID)
+    assert await _ask(hub, SECOND)
+    assert await _ask(hub, FIRST) is None
+    await hub.async_stop_pairing()
+    assert _second_address_issue(hass) is not None
+
+    await hub.async_start_pairing(pair_again_id=DEVICE_ID)
+    body = await _ask(hub, FIRST)
+    assert body and _second_address_issue(hass) is not None
+    _use(purifier, body)
+    await purifier.drop()
+    await purifier.connect()
+    await wait_for(lambda: _second_address_issue(hass) is None, message="warning cleared")
+    await hub.async_stop_pairing()
+
+
+async def test_removing_the_purifier_clears_the_second_address_warning_and_the_reservation(
+    hass: HomeAssistant, hub: OpenixHub, purifier: FakePurifier
+) -> None:
+    await hub.async_start_pairing()
+    body = await _ask(hub, FIRST)
+    assert body
+    _use(purifier, body)
+    await purifier.connect()
+    await wait_for(lambda: DEVICE_ID in hub.devices)
+    assert await _ask(hub, SECOND) is None
+    await hub.async_forget_device(DEVICE_ID)
+    assert _second_address_issue(hass) is None
+    assert await _ask(hub, SECOND) is not None
+    await hub.async_stop_pairing()

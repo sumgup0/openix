@@ -61,6 +61,12 @@ def redact_pairing_text(text: str) -> str:
     return _ADDRESS_TOKEN_RE.sub(_mask_address_token, text)
 
 
+def mac_tail(mac: str) -> str:
+    """The last two octets of a full MAC, which the log lines show anyway; "" for anything else."""
+    bare = re.sub(r"[:-]", "", mac)
+    return bare[-4:].upper() if re.fullmatch(r"[0-9A-Fa-f]{12}", bare) else ""
+
+
 def pair_commands(ha_base: str) -> tuple[str, str]:
     """One copy-paste command per OS: download the helper to a temp file and run it.
 
@@ -563,7 +569,26 @@ def choose_network(args, unique, home_ssid=None):
         print(f"      Please enter a number between 0 and {{len(shown)}}.")
 
 
-def finish_pairing(args, baseline):
+def event_key(event):
+    return (str(event.get("time")), str(event.get("message")))
+
+
+def status_events(status):
+    events = status.get("events") if status else None
+    return [e for e in events if isinstance(e, dict)] if isinstance(events, list) else []
+
+
+def refusal_of(status, mac, seen):
+    """Why Home Assistant last refused this purifier since we started; "" if it did not."""
+    tail = "".join(c for c in mac if c.isalnum())[-4:].upper()
+    stage = ""
+    for event in status_events(status):
+        if event.get("mac_tail") == tail and event_key(event) not in seen:
+            stage = event.get("stage", "")
+    return stage if stage in ("already_paired", "other_purifier", "second_address") else ""
+
+
+def finish_pairing(args, baseline, mac, seen):
     print("\\n[SUCCESS] Credentials sent!")
     print("  -> The purifier now switches off its setup Wi-Fi. Your computer normally hops back to your")
     print("     home Wi-Fi by itself; if it does not, join your home Wi-Fi again by hand.")
@@ -576,6 +601,7 @@ def finish_pairing(args, baseline):
     deadline = time.monotonic() + args.confirm_seconds
     reached = False
     window_closed = False
+    refusal = ""
     try:
         while True:
             status = fetch_status(args.status_url)
@@ -588,6 +614,15 @@ def finish_pairing(args, baseline):
                 if count > (baseline or 0):
                     print("\\n[DONE] Your purifier is connected to Home Assistant.")
                     print("       Go back to the Home Assistant screen to name it.\\n")
+                    return
+                refusal = refusal_of(status, mac, seen) or refusal
+                if refusal in ("already_paired", "other_purifier"):
+                    if refusal == "already_paired":
+                        print("\\n[NOTE] This purifier is already paired, so Home Assistant did not pair it as a new one.")
+                    else:
+                        print("\\n[NOTE] The pairing window in Home Assistant is open for a different purifier.")
+                    print("       In Home Assistant, open Configure -> Re-pair a Purifier and choose this one.")
+                    print("       If it does not connect within a minute after that, run this helper again.\\n")
                     return
                 if status.get("active") is False:
                     window_closed = True
@@ -603,9 +638,13 @@ def finish_pairing(args, baseline):
         print("       Look at the Home Assistant screen: it moves on by itself when the purifier connects.")
     elif window_closed:
         print("\\n[NOTE] The pairing window in Home Assistant has closed before the purifier showed up.")
-        print("       Open Configure -> Pair a New Purifier in Home Assistant, then run this helper again.")
+        print("       In Home Assistant, open Configure -> Pair a New Purifier (or Re-pair a Purifier, if it")
+        print("       is already there), then run this helper again.")
     else:
         print("\\n[NOTE] The purifier has not shown up in Home Assistant yet. Check:")
+    if refusal == "second_address":
+        print("  0. Home Assistant refused this purifier, because a device at another address had already asked for")
+        print("     its pairing. Close the pairing screen in Home Assistant, open it again and run this helper again.")
     print("  1. The purifier's Wi-Fi light is solid. If it still blinks, hold the Wi-Fi button 3 seconds and run this helper again.")
     print("  2. This computer is back on your home Wi-Fi, and the Home Assistant pairing screen is still open.")
     print(f"  3. Your router resolves {{args.broker_host}} to Home Assistant's address.\\n")
@@ -621,9 +660,11 @@ def run(args):
     if home_ssid:
         print(f"Home Wi-Fi detected: {{home_ssid!r}} (offered as the default choice below)\\n")
     baseline = None
+    logged_before = set()  # what Home Assistant had logged before we started
     if args.status_url:
         first = fetch_status(args.status_url)
         if first is not None:
+            logged_before = set(event_key(e) for e in status_events(first))
             try:
                 baseline = int(first.get("newly_paired_count", 0) or 0)
             except (TypeError, ValueError):
@@ -721,7 +762,7 @@ def run(args):
     finally:
         sock.close()
 
-    finish_pairing(args, baseline)
+    finish_pairing(args, baseline, mac, logged_before)
     return 0
 
 
@@ -1036,7 +1077,30 @@ function Connect-SoftAp {
     }
 }
 
-function Finish-Pairing([int]$baseline) {
+function Get-PairEvents($st) {
+    try {
+        if ($st -and $st.PSObject.Properties['events']) { return @($st.events | Where-Object { $_ }) }
+    } catch {}
+    return @()
+}
+
+function Get-EventKey($e) { return "$($e.time) $($e.message)" }
+
+# Why Home Assistant last refused this purifier since we started; "" if it did not.
+function Get-PairRefusal($st, [string]$mac, [string[]]$seen) {
+    $hex = $mac -replace '[^0-9A-Fa-f]', ''
+    if ($hex.Length -lt 4) { return "" }
+    $tail = $hex.Substring($hex.Length - 4).ToUpperInvariant()
+    $stage = ""
+    foreach ($e in (Get-PairEvents $st)) {
+        if ($e.PSObject.Properties['mac_tail'] -and $e.mac_tail -eq $tail -and
+            ($seen -notcontains (Get-EventKey $e))) { $stage = [string]$e.stage }
+    }
+    if (@('already_paired', 'other_purifier', 'second_address') -contains $stage) { return $stage }
+    return ""
+}
+
+function Finish-Pairing([int]$baseline, [string]$mac, [string[]]$seen) {
     Write-Host "`n[SUCCESS] Credentials sent!" -ForegroundColor Green
     Write-Host "  -> The purifier now switches off its setup Wi-Fi. Your PC normally hops back to your"
     Write-Host "     home Wi-Fi by itself; if it does not, join your home Wi-Fi again by hand."
@@ -1050,6 +1114,7 @@ function Finish-Pairing([int]$baseline) {
     $deadline = [DateTime]::UtcNow.AddSeconds($ConfirmSeconds)
     $reached = $false
     $closed = $false
+    $refusal = ""
     while ($true) {
         $st = Get-PairStatus $StatusUrl
         if ($st) {
@@ -1057,6 +1122,18 @@ function Finish-Pairing([int]$baseline) {
             if ((Get-PairCount $st) -gt $baseline) {
                 Write-Host "`n[DONE] Your purifier is connected to Home Assistant." -ForegroundColor Green
                 Write-Host "       Go back to the Home Assistant screen to name it.`n"
+                return
+            }
+            $now = Get-PairRefusal $st $mac $seen
+            if ($now) { $refusal = $now }
+            if ($refusal -eq 'already_paired' -or $refusal -eq 'other_purifier') {
+                if ($refusal -eq 'already_paired') {
+                    Write-Host "`n[NOTE] This purifier is already paired, so Home Assistant did not pair it as a new one."
+                } else {
+                    Write-Host "`n[NOTE] The pairing window in Home Assistant is open for a different purifier."
+                }
+                Write-Host "       In Home Assistant, open Configure -> Re-pair a Purifier and choose this one."
+                Write-Host "       If it does not connect within a minute after that, run this helper again.`n"
                 return
             }
             if ($st.PSObject.Properties['active'] -and $st.active -eq $false) { $closed = $true; break }
@@ -1070,9 +1147,14 @@ function Finish-Pairing([int]$baseline) {
         Write-Host "       Look at the Home Assistant screen: it moves on by itself when the purifier connects."
     } elseif ($closed) {
         Write-Host "`n[NOTE] The pairing window in Home Assistant has closed before the purifier showed up."
-        Write-Host "       Open Configure -> Pair a New Purifier in Home Assistant, then run this helper again."
+        Write-Host "       In Home Assistant, open Configure -> Pair a New Purifier (or Re-pair a Purifier, if it"
+        Write-Host "       is already there), then run this helper again."
     } else {
         Write-Host "`n[NOTE] The purifier has not shown up in Home Assistant yet. Check:"
+    }
+    if ($refusal -eq 'second_address') {
+        Write-Host "  0. Home Assistant refused this purifier, because a device at another address had already asked for"
+        Write-Host "     its pairing. Close the pairing screen in Home Assistant, open it again and run this helper again."
     }
     Write-Host "  1. The purifier's Wi-Fi light is solid. If it still blinks, hold the Wi-Fi button 3 seconds and run this helper again."
     Write-Host "  2. This PC is back on your home Wi-Fi, and the Home Assistant pairing screen is still open."
@@ -1088,9 +1170,13 @@ $homeName = ""
 if ($PSBoundParameters.ContainsKey('HomeSsid')) { $homeName = $HomeSsid } else { $homeName = Get-HomeSsid }
 if ($homeName) { Write-Host "Home Wi-Fi detected: '$(Format-Printable $homeName)' (offered as the default choice below)`n" }
 $baseline = 0
+$loggedBefore = @()  # what Home Assistant had logged before we started
 if ($StatusUrl) {
     $first = Get-PairStatus $StatusUrl
-    if ($first) { $baseline = Get-PairCount $first }
+    if ($first) {
+        $baseline = Get-PairCount $first
+        $loggedBefore = @(Get-PairEvents $first | ForEach-Object { Get-EventKey $_ })
+    }
 }
 
 Write-Host "[1/5] Connecting to purifier at $SoftApHost`:$SoftApPort..."
@@ -1280,7 +1366,7 @@ try {
     $client.Close()
 }
 
-Finish-Pairing $baseline
+Finish-Pairing $baseline $Mac $loggedBefore
 '''
 
 
@@ -1323,7 +1409,7 @@ class OpenixPairPs1View(HomeAssistantView):
             )
         if not hub.pairing_active:
             return web.Response(
-                text="# Openix pairing window is closed. Open Settings -> Integrations -> Openix -> Configure -> Pair a New Purifier first.\n",
+                text="# Openix pairing window is closed. Open Settings -> Integrations -> Openix -> Configure -> Pair a New Purifier (or Re-pair a Purifier) first.\n",
                 status=403,
                 content_type="text/plain",
             )
@@ -1358,7 +1444,7 @@ class OpenixPairScriptView(HomeAssistantView):
             )
         if not hub.pairing_active:
             return web.Response(
-                text="# Openix pairing window is closed. Open Settings -> Integrations -> Openix -> Configure -> Pair a New Purifier first.\n",
+                text="# Openix pairing window is closed. Open Settings -> Integrations -> Openix -> Configure -> Pair a New Purifier (or Re-pair a Purifier) first.\n",
                 status=403,
                 content_type="text/plain",
             )
@@ -1379,7 +1465,8 @@ class OpenixPairStatusView(HomeAssistantView):
     """Returns live pairing status and timeline for the guided web page.
 
     Unauthenticated (the page is opened on whatever device is handy), so it returns only
-    counts, stages and redacted log lines - never device ids, full MACs or LAN addresses.
+    counts, stages, redacted log lines and the last two octets of a purifier's MAC (its helper
+    looks for its own) - never device ids, full MACs or LAN addresses.
     """
 
     url = PAIR_STATUS_PATH
@@ -1409,6 +1496,7 @@ class OpenixPairStatusView(HomeAssistantView):
                         "level": e["level"],
                         "message": redact_pairing_text(str(e["message"])),
                         "stage": (e.get("meta") or {}).get("stage", ""),
+                        "mac_tail": mac_tail(str((e.get("meta") or {}).get("mac", ""))),
                     }
                     for e in snap["events"]
                 ],
@@ -1431,7 +1519,7 @@ class OpenixPairPageView(HomeAssistantView):
             return web.Response(text="Openix integration is not running.", status=503)
         if not hub.pairing_active:
             return web.Response(
-                text="Openix pairing window is closed. In Home Assistant, go to Settings -> Devices & Services -> Openix -> Configure -> Pair a New Purifier to open a temporary pairing window.",
+                text="Openix pairing window is closed. In Home Assistant, go to Settings -> Devices & Services -> Openix -> Configure -> Pair a New Purifier (or Re-pair a Purifier) to open a temporary pairing window.",
                 status=403,
                 content_type="text/plain",
             )
@@ -1545,6 +1633,7 @@ class OpenixPairPageView(HomeAssistantView):
     <h2>Progress</h2>
     <div id="c-cert" class="check">The purifier asked Home Assistant for its certificate</div>
     <div id="c-conn" class="check">The purifier is connected</div>
+    <p id="refused-note" class="sub" style="display:none">A purifier that is already paired asked for a new pairing. If you just ran the helper for it, choose Configure, then <strong>Re-pair a Purifier</strong> in Home Assistant.</p>
     <p id="done-note" class="sub" style="display:none">All done. Go back to Home Assistant to name your purifier.</p>
     <div id="devices" class="meta"></div>
   </div>
@@ -1591,7 +1680,7 @@ async function poll() {{
       txt.textContent = `Pairing window open (${{d.remaining_s}}s left)`;
     }} else {{
       pill.className = "pill idle";
-      txt.textContent = "Pairing window closed. In Home Assistant, open Openix, choose Configure, then Pair a new purifier.";
+      txt.textContent = "Pairing window closed. In Home Assistant, open Openix, choose Configure, then Pair a new purifier or Re-pair a purifier.";
     }}
     const events = d.events || [];
     const stages = new Set(events.map(e => e.stage));
@@ -1599,6 +1688,8 @@ async function poll() {{
     setCheck("c-cert", paired || stages.has("cert_issued") || stages.has("token"));
     setCheck("c-conn", paired || stages.has("mqtt_connected"));
     document.getElementById("done-note").style.display = paired ? "block" : "none";
+    const refused = !paired && stages.has("already_paired");
+    document.getElementById("refused-note").style.display = refused ? "block" : "none";
     const log = document.getElementById("log");
     if (events.length) {{
       log.textContent = "";

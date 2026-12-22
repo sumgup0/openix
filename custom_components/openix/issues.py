@@ -6,6 +6,7 @@ is removed again as soon as the condition is gone.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 import time
 
 from homeassistant.core import HomeAssistant
@@ -24,11 +25,15 @@ from .const import (
 ISSUE_CERTIFICATE_EXPIRING = "certificate_expiring"
 ISSUE_CERTIFICATE_EXPIRING_MANUAL = "certificate_expiring_manual"
 ISSUE_BROKER_NOT_RUNNING = "broker_not_running"
+ISSUE_SECOND_ADDRESS = "pairing_second_address"
 ALL_ISSUES = (
     ISSUE_CERTIFICATE_EXPIRING,
     ISSUE_CERTIFICATE_EXPIRING_MANUAL,
     ISSUE_BROKER_NOT_RUNNING,
+    ISSUE_SECOND_ADDRESS,
 )
+# Any device on the network can add to that list, so the text shows only so many
+_MAX_LISTED_PURIFIERS = 5
 
 # hass.data key: when the hub first failed to start (setup retries run without a hub)
 _FIRST_START_FAILURE_KEY = f"{DOMAIN}_first_start_failure"
@@ -98,6 +103,28 @@ def async_update_broker_issue(
         severity=ir.IssueSeverity.ERROR,
         translation_key=ISSUE_BROKER_NOT_RUNNING,
         translation_placeholders={"port": str(port), "error": error or "unknown"},
+    )
+
+
+def async_update_second_address_issue(hass: HomeAssistant, macs: Collection[str]) -> None:
+    """Raise the issue for MACs that two addresses wanted a certificate for, or clear it.
+
+    One issue for all of them: with one each, a hostile device could fill the repairs page.
+    """
+    if not macs:
+        ir.async_delete_issue(hass, DOMAIN, ISSUE_SECOND_ADDRESS)
+        return
+    listed = ", ".join(mac[-4:] for mac in list(macs)[:_MAX_LISTED_PURIFIERS])
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        ISSUE_SECOND_ADDRESS,
+        is_fixable=False,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key=ISSUE_SECOND_ADDRESS,
+        translation_placeholders={
+            "purifiers": listed + (", ..." if len(macs) > _MAX_LISTED_PURIFIERS else "")
+        },
     )
 
 

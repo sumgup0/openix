@@ -21,7 +21,7 @@ import secrets
 import ssl
 import string
 import time
-from typing import Any
+from typing import Any, NamedTuple
 
 from .certs import OpenixCertStore
 from .const import DEFAULT_HANDSHAKE_TIMEOUT_S, SOCKET_CLOSE_TIMEOUT_S
@@ -43,6 +43,17 @@ _MAX_PENDING_TOKENS = 64  # LAN noise must not be able to grow the token table w
 AUTH_LIMITS = ListenerLimits(
     connections=32, connections_per_host=16, handshakes=16, handshakes_per_host=8
 )
+
+
+class Refusal(NamedTuple):
+    """Why a purifier may not have a certificate now.
+
+    `stage` is a short fixed id: the pairing helpers choose their message by it. `reason` ends
+    a sentence in the pairing log.
+    """
+
+    stage: str
+    reason: str
 
 
 def _printable(text: str, limit: int = 80) -> str:
@@ -92,7 +103,8 @@ class OpenixAuthServer:
         port: int = 443,
         on_event: Callable[[str, str, dict[str, Any] | None], None] | None = None,
         on_issued: Callable[[str, str, str], Awaitable[None]] | None = None,
-        may_issue: Callable[[str, str], str | None] | None = None,
+        may_issue: Callable[[str, str], Refusal | None] | None = None,
+        on_minting: Callable[[str, str], object] | None = None,
     ) -> None:
         self._certs = cert_store
         self.bind_host = bind_host
@@ -101,9 +113,12 @@ class OpenixAuthServer:
         # Awaited with (MAC, peer address, certificate PEM) before a certificate is sent. If it
         # raises, the purifier gets an error instead of a certificate nobody knows about.
         self._on_issued = on_issued
-        # Asked with (MAC, peer address) at both requests: why this MAC may not have a
-        # certificate now, or None when it may
+        # Asked with (MAC, peer address) at both requests and again when the certificate is
+        # ready: why this MAC may not have one now, or None when it may
         self._may_issue = may_issue
+        # Told (MAC, peer address) once the token is accepted and before the key is generated,
+        # which takes a while: from here on the MAC can be reserved for this address
+        self._on_minting = on_minting
         self._server: asyncio.AbstractServer | None = None
         self._tokens: dict[str, tuple[str, float]] = {}  # mac_upper -> (token, expires_at)
         self._active_writers: set[asyncio.StreamWriter] = set()
@@ -264,13 +279,14 @@ class OpenixAuthServer:
         self._tokens.pop(mac_upper, None)
 
     def _refused(self, mac_upper: str, peer_ip: str) -> bool:
+        """Whether this MAC may not have a certificate now; logs why."""
         refusal = self._may_issue(mac_upper, peer_ip) if self._may_issue is not None else None
         if refusal is None:
             return False
         self._emit(
             "warning",
-            f"Purifier {_format_mac(mac_upper)} ({peer_ip}) was not given a certificate: {refusal}.",
-            {"stage": "issue_refused", "mac": mac_upper, "ip": peer_ip},
+            f"Purifier {_format_mac(mac_upper)} ({peer_ip}) was not given a certificate: {refusal.reason}.",
+            {"stage": refusal.stage, "mac": mac_upper, "ip": peer_ip},
         )
         return True
 
@@ -325,11 +341,16 @@ class OpenixAuthServer:
 
             # One-time token consumed; mint 25-year local mTLS device cert + PKCS#1 private key
             del self._tokens[mac_upper]
+            if self._on_minting is not None:
+                self._on_minting(mac_upper, peer_ip)
             # RSA-2048 key generation takes 0.1-2+ s: never on the event loop (it would stall the
             # MQTT broker and every other purifier's handshake while a unit is pairing).
             device_cert_pem, private_key_pem = await asyncio.to_thread(
                 self._certs.mint_device_credentials, mac_upper
             )
+            # It may have connected meanwhile with the certificate from an earlier request
+            if self._refused(mac_upper, peer_ip):
+                return _rejected_response()
             if self._on_issued is not None:
                 await self._on_issued(mac_upper, peer_ip, device_cert_pem)
             payload = {

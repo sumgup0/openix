@@ -955,7 +955,10 @@ class OpenixOptionsFlow(OptionsFlow):
                 )
             # A background task: a dialog left open must not hold up Home Assistant's shutdown
             self._wait_task = self.hass.async_create_background_task(
-                hub.async_wait_for_pairing(tuple(self._handled)),
+                # A purifier named earlier in this wizard may be the one to pair again now
+                hub.async_wait_for_pairing(
+                    tuple(self._handled) if self._pair_again_id is None else ()
+                ),
                 "openix_wait_for_pairing",
             )
         return None
@@ -1065,6 +1068,27 @@ class OpenixOptionsFlow(OptionsFlow):
             },
         )
 
+    async def async_step_paired_purifier_asked(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """No new purifier came, but one that is already paired asked for a certificate.
+
+        Usually the user ran the helper for it. Any device can cause this too, so it is only
+        shown, never acted on.
+        """
+        hub = self._get_hub()
+        refused = hub.refused_known if hub is not None else {}
+        return self.async_show_menu(
+            step_id="paired_purifier_asked",
+            menu_options=["pair_again", "pair_purifier", "pair_finish"],
+            description_placeholders={
+                "purifiers": ", ".join(
+                    f"{self._purifier_label(device_id)} at {address}"
+                    for device_id, address in refused.items()
+                )
+            },
+        )
+
     async def async_step_pairing_timed_out(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -1074,6 +1098,9 @@ class OpenixOptionsFlow(OptionsFlow):
                 step_id="pairing_timed_out",
                 menu_options=["pair_again", "pair_finish"],
             )
+        hub = self._get_hub()
+        if hub is not None and hub.refused_known:
+            return await self.async_step_paired_purifier_asked()
         return self.async_show_menu(
             step_id="pairing_timed_out",
             menu_options=["pair_purifier", "pair_finish"],
