@@ -204,3 +204,47 @@ def test_pinned_windows_command_works_with_a_certificate_windows_does_not_trust(
     assert worked.returncode == 0, worked.stdout + worked.stderr
     assert worked.stdout.strip() == f"HELPER RAN {base}/openix/pair/status"
 
+
+@pytest.mark.parametrize("shell", _WINDOWS_SHELLS)
+def test_ps1_helper_reads_the_status_from_a_home_assistant_with_a_self_signed_certificate(
+    tmp_path: Path, shell: str
+) -> None:
+    # Invoke-RestMethod refused the certificate and the helper swallowed that, so it never showed
+    # "connected", "already paired" or a refusal. pair.py has always skipped the check here: the
+    # status holds nothing secret and only decides which message is printed.
+    script = render_pair_ps1(**SETTINGS)
+    function = re.search(r"^function Get-PairStatus\(.*?^}\n", script, re.S | re.M)
+    assert function is not None
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            body = b'{"active": true, "newly_paired_count": 1, "events": []}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args: object) -> None:
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        server.socket = _self_signed_context(tmp_path).wrap_socket(server.socket, server_side=True)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            probe = tmp_path / "probe.ps1"
+            probe.write_text(
+                function.group(0)
+                + f"$st = Get-PairStatus 'https://127.0.0.1:{server.server_port}/openix/pair/status'\n"
+                + '"count=$($st.newly_paired_count) active=$($st.active)"\n'
+                + "$dead = Get-PairStatus 'https://127.0.0.1:9/openix/pair/status'\n"
+                + '"dead=$($null -eq $dead)"\n',
+                encoding="ascii",
+            )
+            res = subprocess.run(
+                [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(probe)],
+                capture_output=True, text=True, timeout=90,
+            )
+        finally:
+            server.shutdown()
+    assert res.stdout.splitlines() == ["count=1 active=True", "dead=True"], res.stdout + res.stderr
+    assert res.returncode == 0  # a failed request must not become the helper's exit status

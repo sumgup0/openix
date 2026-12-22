@@ -1148,8 +1148,21 @@ function Get-HomeSsid {
 }
 
 # Home Assistant's non-secret pairing status; $null if it cannot be reached.
+# Home Assistant's pairing status, or $null. Without a certificate check, as in pair.py: Home
+# Assistant often has a self-signed certificate, the status holds nothing secret, and it only
+# decides which message is shown. curl.exe (in Windows since 10 1803) because Windows PowerShell
+# 5.1 cannot skip the check for one request; without it, the checked request is all there is.
 function Get-PairStatus([string]$url) {
-    try { return Invoke-RestMethod -Uri $url -TimeoutSec 4 -UseBasicParsing } catch { return $null }
+    try {
+        if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
+            $raw = & curl.exe -k -s -f --max-time 4 $url 2>$null
+            $failed = $LASTEXITCODE -ne 0
+            $global:LASTEXITCODE = 0  # or a failed request would end up as this helper's exit status
+            if ($failed) { return $null }
+            return (($raw -join [string][char]10) | ConvertFrom-Json)
+        }
+        return Invoke-RestMethod -Uri $url -TimeoutSec 4 -UseBasicParsing
+    } catch { return $null }
 }
 
 function Get-PairCount($st) {
