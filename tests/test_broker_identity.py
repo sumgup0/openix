@@ -156,6 +156,18 @@ async def test_first_use_adoption_never_displaces_a_live_session(rig: Rig) -> No
     assert dev.mac_hint == ""
 
 
+@scenario()
+async def test_a_record_without_a_stored_mac_does_not_adopt_a_mac_another_purifier_has(rig: Rig) -> None:
+    # The same purifier under another id (paired twice with an older version) owns this MAC
+    rig.server.seed_device("AABBCC112233_other", mac_hint=OWN_MAC)
+    rig.server.seed_device(DEV)
+    link = Link(rig.server)
+    await link.connect()
+    assert await link.subscribe() == [0x80]
+    await ended(link)
+    assert dev_of(rig).mac_hint == "" and not dev_of(rig).connected
+
+
 # ------------------------------------------------------------------ rogue devices (bug 6)
 
 
