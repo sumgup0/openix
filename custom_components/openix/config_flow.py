@@ -961,6 +961,9 @@ class OpenixOptionsFlow(OptionsFlow):
                     tuple(self._handled) if self._pair_again_id is None else ()
                 ),
                 "openix_wait_for_pairing",
+                # Not done before the progress screen is shown: Home Assistant would hand the menu
+                # choice that led here to the naming step, which would take it for the form
+                eager_start=False,
             )
         return None
 

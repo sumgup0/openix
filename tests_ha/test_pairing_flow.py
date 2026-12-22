@@ -414,6 +414,23 @@ async def test_pair_new_names_the_paired_purifier_that_asked_and_leads_to_re_pai
     options.async_abort(flow_id)
 
 
+async def test_a_purifier_that_pairs_before_pair_another_is_chosen_still_gets_the_naming_screen(
+    hass: HomeAssistant, hub, wizard, options, new_unit, next_unit
+) -> None:
+    flow_id, _result = await wizard()
+    await _pair(new_unit, hub)
+    await _advance(hass, flow_id)
+    result = await options.async_configure(flow_id, {"name": "Bedroom purifier"})
+    assert result["step_id"] == "pair_next"
+    await _pair(next_unit, hub)
+
+    await _select(options, flow_id, "pair_purifier")
+    result = await _advance(hass, flow_id)
+    assert result["step_id"] == "name_purifier"
+    assert result["description_placeholders"]["short_id"] == "2211"
+    options.async_abort(flow_id)
+
+
 # --- what one pairing window leaves behind for the next --------------------------------------
 
 
