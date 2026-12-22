@@ -49,3 +49,16 @@ async def test_purifier_paired_in_the_open_window_joins(
         await hub.async_stop_pairing()
     assert len(dr.async_entries_for_config_entry(dr.async_get(hass), config_entry.entry_id)) == 1
     assert purifier.connected
+
+
+async def test_a_pairing_log_entry_does_not_authorize_a_purifier(
+    hass: HomeAssistant, hub: OpenixHub, purifier: FakePurifier
+) -> None:
+    await hub.async_start_pairing()
+    try:
+        hub._record_pairing_event("info", "text", {"stage": "cert_issued", "mac": purifier.mac})
+        await purifier.connect(announce=False)
+        await wait_for(lambda: not purifier.connected, message="broker closed the session")
+    finally:
+        await hub.async_stop_pairing()
+    assert DEVICE_ID not in hub.devices

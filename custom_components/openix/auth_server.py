@@ -12,7 +12,7 @@ Assistant's own 25-year Openix Local Device CA.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 import functools
 import json
 import logging
@@ -78,11 +78,15 @@ class OpenixAuthServer:
         bind_host: str = "0.0.0.0",
         port: int = 443,
         on_event: Callable[[str, str, dict[str, Any] | None], None] | None = None,
+        on_issued: Callable[[str, str, str], Awaitable[None]] | None = None,
     ) -> None:
         self._certs = cert_store
         self.bind_host = bind_host
         self.port = port
         self._on_event = on_event
+        # Awaited with (MAC, peer address, certificate PEM) before a certificate is sent. If it
+        # raises, the purifier gets an error instead of a certificate nobody knows about.
+        self._on_issued = on_issued
         self._server: asyncio.AbstractServer | None = None
         self._tokens: dict[str, tuple[str, float]] = {}  # mac_upper -> (token, expires_at)
         self._active_writers: set[asyncio.StreamWriter] = set()
@@ -301,6 +305,8 @@ class OpenixAuthServer:
             device_cert_pem, private_key_pem = await asyncio.to_thread(
                 self._certs.mint_device_credentials, mac_upper
             )
+            if self._on_issued is not None:
+                await self._on_issued(mac_upper, peer_ip, device_cert_pem)
             payload = {
                 "headers": {"resultCode": "S100", "resultMessage": "device Info generated"},
                 "body": {

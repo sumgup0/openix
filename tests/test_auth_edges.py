@@ -459,3 +459,47 @@ def test_stop_closes_open_connections_and_survives_a_listener_that_will_not_clos
         assert events.items[-1][0] == "info"
 
     run(go())
+
+
+# ------------------------------------------------------------------ reporting issued certificates
+
+
+async def _token(srv: OpenixAuthServer) -> str:
+    _w, _status, _headers, body = await exchange(srv, get(f"/auth/register/token/{MAC}"))
+    return str(body["body"]["token"])
+
+
+def test_an_issued_certificate_is_reported_before_the_purifier_gets_it() -> None:
+    async def go() -> None:
+        writer = FakeWriter()
+        reported: list[tuple[str, str, str, bytes]] = []
+
+        async def on_issued(mac: str, peer_ip: str, cert_pem: str) -> None:
+            await asyncio.sleep(0)
+            reported.append((mac, peer_ip, cert_pem, bytes(writer.buffer)))
+
+        srv, _events, _certs = make_server(on_issued=on_issued)
+        token = await _token(srv)
+        assert reported == []  # a token alone is not a certificate
+        _w, status, _headers, body = await exchange(
+            srv, get(f"/auth/register/auth/{MAC}/{token}"), writer=writer
+        )
+        assert status == 200 and body["body"]["deviceCert"] == f"CERT-{MAC}"
+        assert reported == [(MAC, "10.0.0.5", f"CERT-{MAC}", b"")]
+
+    asyncio.run(go())
+
+
+def test_a_certificate_that_could_not_be_recorded_is_not_handed_out() -> None:
+    async def go() -> None:
+        async def on_issued(mac: str, peer_ip: str, cert_pem: str) -> None:
+            raise RuntimeError("cannot record")
+
+        srv, events, _certs = make_server(on_issued=on_issued)
+        token = await _token(srv)
+        writer, status, _headers, _body = await exchange(srv, get(f"/auth/register/auth/{MAC}/{token}"))
+        assert status == 500
+        assert b"CERT-" not in writer.buffer and b"KEY-" not in writer.buffer
+        assert "cert_issued" not in events.stages()
+
+    asyncio.run(go())

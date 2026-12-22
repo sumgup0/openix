@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 import logging
 import secrets
 import socket
+import ssl
 import struct
 import time
 from typing import Any
@@ -22,7 +23,13 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
 
 from .auth_server import OpenixAuthServer
-from .certs import CertStatus, OpenixCertStore, STORAGE_KEY, STORAGE_VERSION
+from .certs import (
+    CertStatus,
+    OpenixCertStore,
+    STORAGE_KEY,
+    STORAGE_VERSION,
+    certificate_fingerprint,
+)
 from .const import (
     BROKER_RESTART_RETRY_S,
     CERT_CHECK_INTERVAL_S,
@@ -42,6 +49,7 @@ from .const import (
     STATE_STORAGE_KEY,
     STATE_STORAGE_VERSION,
 )
+from .issuance import CertificateLedger
 from .issues import async_update_broker_issue, async_update_certificate_issue
 from .mqtt_server import (
     OpenixCommandError,
@@ -306,7 +314,9 @@ class OpenixHub:
             bind_host=mqtt_host,
             port=auth_port,
             on_event=self._record_pairing_event,
+            on_issued=self._async_on_certificate_issued,
         )
+        self._ledger = CertificateLedger()
 
         self._renewal_task: asyncio.Task[Any] | None = None
         self._pairing_timeout_task: asyncio.Task[Any] | None = None
@@ -319,7 +329,6 @@ class OpenixHub:
         self._pairing_deadline: float = 0.0
         self._pairing_events: deque[dict[str, Any]] = deque(maxlen=40)
         self._pairing_known_ids: set[str] = set()
-        self._pairing_issued_macs: set[str] = set()
         self._newly_paired_ids: list[str] = []
         self._pairing_changed = asyncio.Event()
         # Repair-issue bookkeeping: what the renewal loop and renewals have seen going wrong
@@ -351,7 +360,7 @@ class OpenixHub:
         purifier cannot re-add itself with its old certificate (not even while a window is
         open): it has to be paired again.
         """
-        return self.pairing_active and _normalize_mac(mac) in self._pairing_issued_macs
+        return self.pairing_active and self._ledger.was_issued(_normalize_mac(mac))
 
     def seed_device(
         self,
@@ -594,16 +603,20 @@ class OpenixHub:
         self._pairing_events.append(
             {"time": stamp, "level": level, "message": message, "meta": meta or {}}
         )
-        if meta and meta.get("stage") == "cert_issued" and meta.get("mac"):
-            self._pairing_issued_macs.add(_normalize_mac(str(meta["mac"])))
         async_dispatcher_send(self.hass, SIGNAL_PAIRING_UPDATE)
+
+    async def _async_on_certificate_issued(self, mac: str, peer_ip: str, cert_pem: str) -> None:
+        """Remember a certificate the pairing server is about to hand out."""
+        self._ledger.record_issued(
+            _normalize_mac(mac), certificate_fingerprint(ssl.PEM_cert_to_DER_cert(cert_pem))
+        )
 
     async def async_start_pairing(self, timeout_s: int = DEFAULT_PAIRING_TIMEOUT_S) -> None:
         """Open (or extend) a temporary local HTTPS /auth window so a new purifier can onboard."""
         if not self.pairing_active:
             # A fresh window; extending a running one keeps what was paired in it
             self._newly_paired_ids.clear()
-            self._pairing_issued_macs.clear()
+            self._ledger.start_window()
             self._pairing_known_ids = set(self.devices)
         if self._pairing_timeout_task is not None:
             self._pairing_timeout_task.cancel()
@@ -808,10 +821,7 @@ class OpenixHub:
         if not self.pairing_active:
             return
         is_new = dev.device_id not in self._pairing_known_ids
-        reissued = (
-            bool(dev.mac_hint)
-            and _normalize_mac(dev.mac_hint) in self._pairing_issued_macs
-        )
+        reissued = bool(dev.mac_hint) and self._ledger.was_issued(_normalize_mac(dev.mac_hint))
         if not (is_new or reissued):
             # An already-paired purifier merely reconnected while the window was open
             return
