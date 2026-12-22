@@ -10,6 +10,7 @@ import os
 import ssl
 import stat
 import tempfile
+import threading
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -837,6 +838,241 @@ def test_failed_attempt_on_a_new_directory_does_not_replace_a_working_acme_setup
     assert store._data["acme_directory"] == dir_b != dir_a
     assert store._data["acme_account_key_pem"] != saved["acme_account_key_pem"]
     assert store.get_status().valid
+
+
+# ============================================================ renewal: a new broker key each time
+
+# Replacing any of these changes the hostname or forces every purifier to be paired again.
+LASTING_KEYS = ("device_ca_cert_pem", "device_ca_key_pem", "identity_key_pem")
+
+
+def _public_numbers(key_text: str) -> Any:
+    return serialization.load_pem_private_key(key_text.encode(), None).public_key().public_numbers()
+
+
+def _leaf_numbers(chain: str) -> Any:
+    return x509.load_pem_x509_certificates(chain.encode())[0].public_key().public_numbers()
+
+
+def _pair(data: dict[str, Any]) -> tuple[str, str]:
+    return data["server_cert_pem"], data["server_key_pem"]
+
+
+class RecordingStore(MemStore):
+    """Keeps every write, so a test can tell one combined write from two partial ones."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.writes: list[dict[str, Any]] = []
+        self.fail_saves = False
+
+    async def async_save(self, data: dict[str, Any]) -> None:
+        if self.fail_saves:
+            raise OSError("disk full")
+        await super().async_save(data)
+        assert self.data is not None
+        self.writes.append(self.data)
+
+
+def test_every_relay_issue_uses_a_new_broker_key_and_writes_it_with_its_certificate(pki: TestPKI) -> None:
+    async def go() -> tuple[OpenixCertStore, RecordingStore, FakeRelay]:
+        backing = RecordingStore()
+        store = await loaded(backing)
+        async with relay_env(pki, store) as (relay, session, base):
+            await store.async_provision_relay(session, base)
+            await store.async_renew_if_needed(session, force=True)
+        return store, backing, relay
+
+    store, backing, relay = run(go())
+    first_load, issued, renewed = backing.writes  # exactly one write per issue
+    assert len({w["server_key_pem"] for w in (first_load, issued, renewed)}) == 3
+    for write, body in zip((issued, renewed), relay.issue_bodies, strict=True):
+        csr = x509.load_pem_x509_csr(body["csr_pem"].encode())
+        assert _leaf_numbers(write["server_cert_pem"]) == _public_numbers(write["server_key_pem"])
+        assert csr.public_key().public_numbers() == _public_numbers(write["server_key_pem"])
+        key = serialization.load_pem_private_key(write["server_key_pem"].encode(), None)
+        assert isinstance(key, rsa.RSAPrivateKey) and key.key_size == 2048  # all the firmware accepts
+        assert {k: write[k] for k in LASTING_KEYS} == {k: first_load[k] for k in LASTING_KEYS}
+    assert issued["broker_host"] == renewed["broker_host"]
+    assert _pair(store._data) == _pair(renewed) and store.get_status().valid
+
+
+def test_acme_renewal_uses_a_new_broker_key_but_keeps_the_account_key(pki: TestPKI) -> None:
+    fake = FakeAcmeServer(pki)
+
+    async def go() -> RecordingStore:
+        backing = RecordingStore()
+        store = await loaded(backing)
+        async with acme_env(fake) as (session, directory):
+            await store.async_provision_aws_acme(session, HOST, directory)
+            await store.async_renew_if_needed(session, force=True)
+        assert store.get_status().valid
+        return backing
+
+    # Registering the account is a write of its own (EAB credentials are single use)
+    first_load, account, issued, renewed = run(go()).writes
+    assert account["server_key_pem"] == first_load["server_key_pem"] and "server_cert_pem" not in account
+    assert len({w["server_key_pem"] for w in (account, issued, renewed)}) == 3
+    for write in (issued, renewed):
+        assert _leaf_numbers(write["server_cert_pem"]) == _public_numbers(write["server_key_pem"])
+        assert {k: write[k] for k in LASTING_KEYS} == {k: first_load[k] for k in LASTING_KEYS}
+        assert write["acme_account_key_pem"] == account["acme_account_key_pem"]
+        assert write["acme_account_url"] == account["acme_account_url"]
+
+
+def test_broker_key_is_generated_off_the_event_loop(pki: TestPKI, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def go() -> list[bool]:
+        store = await loaded()
+        on_loop: list[bool] = []
+        real = rsa.generate_private_key
+
+        def recording(*args: Any, **kwargs: Any) -> rsa.RSAPrivateKey:
+            on_loop.append(threading.current_thread() is threading.main_thread())
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(rsa, "generate_private_key", recording)
+        async with relay_env(pki, store) as (_relay, session, base):
+            await store.async_provision_relay(session, base)
+        async with acme_env(FakeAcmeServer(pki)) as (session, directory):
+            await store.async_provision_aws_acme(session, HOST, directory)
+        return on_loop
+
+    assert run(go()) == [False, False]
+
+
+def test_certificate_for_another_key_is_refused_and_the_old_pair_stays(pki: TestPKI) -> None:
+    """Also what happens if AWS answers a new order with one already finalized for the previous key."""
+    fake = FakeAcmeServer(pki)
+
+    async def go() -> tuple[OpenixCertStore, MemStore, tuple[str, str]]:
+        backing = MemStore()
+        store = await loaded(backing)
+        async with acme_env(fake) as (session, directory):
+            await store.async_provision_aws_acme(session, HOST, directory)
+            old = _pair(store._data)
+            fake.new_order_status = "valid"
+            fake.preissue_for = store._get_server_key().public_key()
+            with pytest.raises(CertProvisionError) as exc:
+                await store.async_renew_if_needed(session, force=True)
+            assert exc.value.error_code == "key_mismatch"
+            assert _pair(store._data) == old and store.get_status().valid
+            fake.new_order_status = "ready"
+            assert await store.async_renew_if_needed(session, force=True) is True  # not stuck
+        return store, backing, old
+
+    store, backing, old = run(go())
+    assert _pair(store._data) == _pair(backing.data or {}) and store.server_key_pem != old[1]
+
+
+def test_renewal_cancelled_while_the_relay_works_keeps_the_old_pair(pki: TestPKI) -> None:
+    async def go() -> tuple[OpenixCertStore, MemStore, dict[str, Any]]:
+        backing = MemStore()
+        store = await loaded(backing)
+        async with relay_env(pki, store) as (relay, session, base):
+            await store.async_provision_relay(session, base)
+            before = json.loads(json.dumps(store._data))
+            relay.issue_delay_s = 1.0
+            task = asyncio.create_task(store.async_renew_if_needed(session, force=True))
+            while relay.issue_calls < 2:
+                await asyncio.sleep(0.01)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        return store, backing, before
+
+    store, backing, before = run(go())
+    assert store._data == before and backing.data == before
+    assert store.get_status().valid
+
+
+def test_renewal_that_cannot_be_saved_keeps_the_old_pair_and_is_tried_again(pki: TestPKI) -> None:
+    async def go() -> tuple[OpenixCertStore, RecordingStore, dict[str, Any]]:
+        backing = RecordingStore()
+        store = await loaded(backing)
+        async with relay_env(pki, store) as (_relay, session, base):
+            await store.async_provision_relay(session, base)
+            before = json.loads(json.dumps(store._data))
+            backing.fail_saves = True
+            with pytest.raises(OSError):
+                await store.async_renew_if_needed(session, force=True)
+            assert store._data == before and backing.data == before
+            backing.fail_saves = False
+            assert await store.async_renew_if_needed(session, force=True) is True
+        return store, backing, before
+
+    store, backing, before = run(go())
+    assert store._data == backing.data and store.server_key_pem != before["server_key_pem"]
+
+
+@pytest.mark.parametrize("mode", [CERT_MODE_RELAY, CERT_MODE_AWS_ACME])
+def test_switching_from_a_manual_certificate_does_not_reuse_the_users_key(pki: TestPKI, mode: str) -> None:
+    async def go() -> tuple[OpenixCertStore, MemStore]:
+        backing = MemStore()
+        store = await loaded(backing)
+        users_key = key_pem(other_key())
+        await store.async_install_manual_cert(HOST, pki.issue(other_key().public_key(), HOST), users_key)
+        assert _public_numbers(store.server_key_pem) == _public_numbers(users_key)
+        if mode == CERT_MODE_RELAY:
+            relay = FakeRelay(pki, "ox.test")
+            async with serving(relay.app) as base, aiohttp.ClientSession() as session:
+                await store.async_provision_relay(session, base)
+        else:
+            async with acme_env(FakeAcmeServer(pki)) as (session, directory):
+                await store.async_provision_aws_acme(session, HOST, directory)
+        return store, backing
+
+    store, backing = run(go())
+    assert store.mode == mode and store.get_status().valid
+    assert _public_numbers(store.server_key_pem) != _public_numbers(key_pem(other_key()))
+    assert backing.data == store._data
+
+
+def test_paired_purifier_connects_again_after_a_renewal_with_a_new_key(pki: TestPKI) -> None:
+    v12 = (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_2)
+
+    async def go() -> tuple[list[bool], bool]:
+        store = await loaded()
+        async with acme_env(FakeAcmeServer(pki)) as (session, directory):
+            await store.async_provision_aws_acme(session, "localhost", directory)
+            purifier = _client(
+                pki, tls=v12, ciphers=C545_TLS_CIPHERS, cert=store.mint_device_credentials("AABBCC112233")
+            )
+            old_key = store.server_key_pem
+            connected = [await _handshake(await store.async_build_ssl_context(require_client_cert=True), purifier)]
+            await store.async_renew_if_needed(session, force=True)
+            connected.append(await _handshake(await store.async_build_ssl_context(require_client_cert=True), purifier))
+        return connected, store.server_key_pem != old_key
+
+    assert run(go()) == ([True, True], True)
+
+
+def test_ssl_context_built_during_a_renewal_never_mixes_the_old_and_the_new_pair(
+    pki: TestPKI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The context is built in a thread, so a renewal can finish between its two file writes."""
+    certificate_written, renewed = threading.Event(), threading.Event()
+    real_open = os.open
+
+    def pausing_open(path: Any, *args: Any, **kwargs: Any) -> int:
+        if str(path).endswith("server.key"):
+            certificate_written.set()
+            assert renewed.wait(20)
+        return real_open(path, *args, **kwargs)
+
+    async def go() -> ssl.SSLContext:
+        store = await loaded()
+        async with relay_env(pki, store) as (_relay, session, base):
+            await store.async_provision_relay(session, base)
+            monkeypatch.setattr(certs_mod.os, "open", pausing_open)
+            build = asyncio.create_task(store.async_build_ssl_context(require_client_cert=False))
+            try:
+                assert await asyncio.to_thread(certificate_written.wait, 20)
+                await store.async_renew_if_needed(session, force=True)
+            finally:
+                renewed.set()
+            return await build
+
+    assert run(go()).verify_mode == ssl.CERT_NONE
 
 
 # ============================================================ renewal: manual

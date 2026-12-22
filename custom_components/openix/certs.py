@@ -8,7 +8,8 @@ directory (never in config entry JSON and never logged). Manages:
    - Quick Setup (stateless Openix certificate relay, zero AWS account), OR
    - Bring-Your-Own Domain with AWS ACM Public ACME, OR
    - Bring-Your-Own Domain with manually supplied PEM certificate + key.
-4. Automatic background renewal before expiry + live SSLContext creation.
+4. Automatic background renewal before expiry + live SSLContext creation. Every automatic
+   issue or renewal uses a new broker key, stored together with its certificate.
 """
 
 from __future__ import annotations
@@ -122,6 +123,11 @@ def certificate_fingerprint(cert_der: bytes) -> str:
     return hashlib.sha384(cert_der).hexdigest()
 
 
+def _generate_server_key() -> rsa.RSAPrivateKey:
+    """Generate a broker TLS key; RSA-2048 is the only kind the purifier firmware accepts."""
+    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
 def mint_purifier_credentials(
     ca_cert_pem: str, ca_key_pem: str, mac_upper: str
 ) -> tuple[str, str]:
@@ -216,9 +222,7 @@ class OpenixCertStore:
             changed = True
 
         if not self._data.get("server_key_pem"):
-            srv_key = await asyncio.to_thread(
-                rsa.generate_private_key, public_exponent=65537, key_size=2048
-            )
+            srv_key = await asyncio.to_thread(_generate_server_key)
             self._data["server_key_pem"] = dump_private_key_pem(srv_key)
             changed = True
 
@@ -231,6 +235,23 @@ class OpenixCertStore:
     async def async_save(self) -> None:
         """Persist current store state."""
         await self._store.async_save(self._data)
+
+    async def _async_commit(self, changes: dict[str, Any]) -> None:
+        """Apply `changes` as one unit: one new state in memory, one write to storage.
+
+        The state is replaced, never edited in place, so whoever holds the previous one (a TLS
+        context being built in a thread) keeps a certificate and key that belong together. If
+        the write fails or is cancelled the previous state comes back, so the caller can retry.
+        """
+        previous = self._data
+        updated = {**previous, **changes}
+        self._data = updated
+        try:
+            await self.async_save()
+        except BaseException:
+            if self._data is updated:
+                self._data = previous
+            raise
 
     @property
     def broker_host(self) -> str:
@@ -341,20 +362,27 @@ class OpenixCertStore:
         """
         await self.async_load()
         access_key = self.relay_access_key if relay_access_key is None else relay_access_key
+        # A new key every time: the purifiers offer no forward secrecy, so one leaked key opens
+        # all traffic recorded while it was in use. The key in use stays until this one is saved.
+        server_key = await asyncio.to_thread(_generate_server_key)
         result = await request_relay_certificate(
             session,
             relay_url,
             self._get_identity_key(),
-            self._get_server_key(),
+            server_key,
             access_key=access_key,
         )
-        self._data["mode"] = CERT_MODE_RELAY
-        self._data["relay_url"] = relay_url.rstrip("/")
-        self._data["relay_access_key"] = access_key
-        self._data["broker_host"] = result.hostname
-        self._data["server_cert_pem"] = result.fullchain_pem
-        self._data["not_after"] = result.not_after.isoformat()
-        await self.async_save()
+        await self._async_commit(
+            {
+                "mode": CERT_MODE_RELAY,
+                "relay_url": relay_url.rstrip("/"),
+                "relay_access_key": access_key,
+                "broker_host": result.hostname,
+                "server_cert_pem": result.fullchain_pem,
+                "server_key_pem": dump_private_key_pem(server_key),
+                "not_after": result.not_after.isoformat(),
+            }
+        )
         _LOGGER.info(
             "Provisioned Amazon Root CA 1 certificate for %s via relay (expires %s)",
             result.hostname,
@@ -405,22 +433,27 @@ class OpenixCertStore:
             self._data["acme_account_key_pem"] = dump_private_key_pem(acct_key)
             self._data["acme_account_url"] = acct_url
             await self.async_save()
+        server_key = await asyncio.to_thread(_generate_server_key)  # new each time, as for the relay
         result = await client.issue_certificate(
             host,
-            self._get_server_key(),
+            server_key,
             eab_kid=eab_kid,
             eab_hmac=eab_hmac,
         )
 
         # Persist only the registered ACME account key & URL; EAB secrets are NOT stored.
-        self._data["mode"] = CERT_MODE_AWS_ACME
-        self._data["broker_host"] = result.hostname
-        self._data["acme_directory"] = directory
-        self._data["acme_account_key_pem"] = dump_private_key_pem(acct_key)
-        self._data["acme_account_url"] = result.account_url
-        self._data["server_cert_pem"] = result.fullchain_pem
-        self._data["not_after"] = result.not_after.isoformat()
-        await self.async_save()
+        await self._async_commit(
+            {
+                "mode": CERT_MODE_AWS_ACME,
+                "broker_host": result.hostname,
+                "acme_directory": directory,
+                "acme_account_key_pem": dump_private_key_pem(acct_key),
+                "acme_account_url": result.account_url,
+                "server_cert_pem": result.fullchain_pem,
+                "server_key_pem": dump_private_key_pem(server_key),
+                "not_after": result.not_after.isoformat(),
+            }
+        )
         _LOGGER.info(
             "Provisioned Amazon Root CA 1 certificate for %s via AWS ACME (expires %s)",
             result.hostname,
@@ -440,12 +473,15 @@ class OpenixCertStore:
         _, not_after = validate_c545_chain(
             fullchain_pem, host, private_key_pem=private_key_pem
         )
-        self._data["mode"] = CERT_MODE_MANUAL
-        self._data["broker_host"] = host
-        self._data["server_cert_pem"] = fullchain_pem.strip() + "\n"
-        self._data["server_key_pem"] = private_key_pem.strip() + "\n"
-        self._data["not_after"] = not_after.isoformat()
-        await self.async_save()
+        await self._async_commit(
+            {
+                "mode": CERT_MODE_MANUAL,
+                "broker_host": host,
+                "server_cert_pem": fullchain_pem.strip() + "\n",
+                "server_key_pem": private_key_pem.strip() + "\n",
+                "not_after": not_after.isoformat(),
+            }
+        )
         _LOGGER.info(
             "Installed verified manual certificate for %s (expires %s)",
             host,
@@ -498,7 +534,11 @@ class OpenixCertStore:
 
     def build_ssl_context(self, *, require_client_cert: bool) -> ssl.SSLContext:
         """Build a Winix C545-compatible TLS 1.2 SSLContext from stored PEM material."""
-        if not self.server_cert_pem or not self.server_key_pem:
+        # This runs in a thread while a renewal may finish: read the state once, so that the
+        # certificate and the key come from the same one (see `_async_commit`).
+        state = self._data
+        cert_pem, key_pem = state.get("server_cert_pem"), state.get("server_key_pem")
+        if not cert_pem or not key_pem:
             raise CertProvisionError("Server certificate not provisioned")
 
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -512,10 +552,10 @@ class OpenixCertStore:
         try:
             cert_path = Path(tmp_dir) / "fullchain.pem"
             key_path = Path(tmp_dir) / "server.key"
-            cert_path.write_text(self.server_cert_pem, encoding="ascii")
+            cert_path.write_text(str(cert_pem), encoding="ascii")
             key_fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(key_fd, "w", encoding="ascii") as key_file:
-                key_file.write(self.server_key_pem)
+                key_file.write(str(key_pem))
             ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
         finally:
             for name in ("fullchain.pem", "server.key"):
