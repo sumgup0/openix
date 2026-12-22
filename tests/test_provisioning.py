@@ -1086,8 +1086,8 @@ def test_the_helper_says_at_once_that_a_known_purifier_needs_the_re_pair_choice(
     # Refused by a window for another purifier, this one may also be new
     assert ("Pair a New Purifier" in out) == (stage == "other_purifier")
     assert "Check:" not in out and "[DONE]" not in out
-    # Seen on a C545: neither waiting nor a power cycle brings a refused purifier back
-    assert "run this helper again" in out and "within a minute" not in out
+    # Seen on a C545: it keeps asking for two minutes; after that only the helper brings it back
+    assert "still blinks 2 minutes after that, run this helper again" in out
     assert ("offline" in out) == (stage == "already_paired")
 
 
@@ -1155,5 +1155,5 @@ def test_pair_page_can_tell_that_a_purifier_is_already_paired() -> None:
     page = asyncio.run(OpenixPairPageView().get(_view_request(_fake_hub([], [])))).text
     assert 'id="refused-note"' in page and "Re-pair a Purifier" in page
     assert 'stages.has("already_paired")' in page
-    assert "run the helper again" in page
+    assert "still blinks after 2 minutes, run the helper again" in page
     assert "to name your purifier" not in page  # a re-paired one has its name already

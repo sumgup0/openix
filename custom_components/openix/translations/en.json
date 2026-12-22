@@ -233,7 +233,7 @@
       },
       "paired_purifier_asked": {
         "title": "This purifier is already paired",
-        "description": "A purifier you already have asked for a new pairing: **{purifiers}**. It was refused, because Pair a New is only for purifiers Home Assistant does not know yet.\n\nIf you just ran the helper for it, it is offline now and does not come back by itself. Choose Re-pair a purifier, then run the helper again.\n\nIf you did not, ignore this: nothing was given out, and you can go on waiting for a new purifier.",
+        "description": "A purifier you already have asked for a new pairing: **{purifiers}**. It was refused, because Pair a New is only for purifiers Home Assistant does not know yet.\n\nIf you just ran the helper for it, it is offline now. Choose Re-pair a purifier right away. If its light still blinks after 2 minutes, run the helper again.\n\nIf you did not, ignore this: nothing was given out, and you can go on waiting for a new purifier.",
         "menu_options": {
           "pair_again": "Re-pair a purifier",
           "pair_purifier": "Wait for a new purifier",

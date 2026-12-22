@@ -619,13 +619,13 @@ def finish_pairing(args, baseline, mac, seen):
                 if refusal in ("already_paired", "other_purifier"):
                     if refusal == "already_paired":
                         print("\\n[NOTE] This purifier is already paired, so Home Assistant did not pair it as a new one.")
-                        print("       It is offline now and does not come back by itself.")
+                        print("       It is offline now. Do this right away, while it is still asking:")
                         print("       In Home Assistant, choose Re-pair a Purifier (also under Configure) and pick this one.")
                     else:
                         print("\\n[NOTE] The pairing window in Home Assistant is open for a different purifier.")
                         print("       In Home Assistant, open Configure -> Pair a New Purifier if this one is new, or")
                         print("       Re-pair a Purifier if it is already there.")
-                    print("       Then run this helper again.\\n")
+                    print("       If its light still blinks 2 minutes after that, run this helper again.\\n")
                     return
                 if status.get("active") is False:
                     window_closed = True
@@ -1132,14 +1132,14 @@ function Finish-Pairing([int]$baseline, [string]$mac, [string[]]$seen) {
             if ($refusal -eq 'already_paired' -or $refusal -eq 'other_purifier') {
                 if ($refusal -eq 'already_paired') {
                     Write-Host "`n[NOTE] This purifier is already paired, so Home Assistant did not pair it as a new one."
-                    Write-Host "       It is offline now and does not come back by itself."
+                    Write-Host "       It is offline now. Do this right away, while it is still asking:"
                     Write-Host "       In Home Assistant, choose Re-pair a Purifier (also under Configure) and pick this one."
                 } else {
                     Write-Host "`n[NOTE] The pairing window in Home Assistant is open for a different purifier."
                     Write-Host "       In Home Assistant, open Configure -> Pair a New Purifier if this one is new, or"
                     Write-Host "       Re-pair a Purifier if it is already there."
                 }
-                Write-Host "       Then run this helper again.`n"
+                Write-Host "       If its light still blinks 2 minutes after that, run this helper again.`n"
                 return
             }
             if ($st.PSObject.Properties['active'] -and $st.active -eq $false) { $closed = $true; break }
@@ -1639,7 +1639,7 @@ class OpenixPairPageView(HomeAssistantView):
     <h2>Progress</h2>
     <div id="c-cert" class="check">The purifier asked Home Assistant for its certificate</div>
     <div id="c-conn" class="check">The purifier is connected</div>
-    <p id="refused-note" class="sub" style="display:none">A purifier that is already paired asked for a new pairing and was refused. If you just ran the helper for it, it is offline now: choose <strong>Re-pair a Purifier</strong> in Home Assistant (also under Configure), then run the helper again.</p>
+    <p id="refused-note" class="sub" style="display:none">A purifier that is already paired asked for a new pairing and was refused. If you just ran the helper for it, it is offline now: choose <strong>Re-pair a Purifier</strong> in Home Assistant (also under Configure) right away. If its light still blinks after 2 minutes, run the helper again.</p>
     <p id="done-note" class="sub" style="display:none">All done. Go back to Home Assistant to finish.</p>
     <div id="devices" class="meta"></div>
   </div>
