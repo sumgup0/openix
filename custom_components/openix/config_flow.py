@@ -790,6 +790,7 @@ class OpenixOptionsFlow(OptionsFlow):
         self._last_name = ""
         self._name_retry = False
         self._window: object | None = None  # the pairing window this wizard opened last
+        self._refused_shown: set[str] = set()  # paired purifiers that asked in that window
         self._pair_again_id: str | None = None  # set while pairing a known purifier again
 
     def _get_hub(self) -> OpenixHub | None:
@@ -815,7 +816,8 @@ class OpenixOptionsFlow(OptionsFlow):
     #   pair_purifier  (progress, moves on by itself)  -> name_purifier -> pair_next (menu)
     #        ^  (or an error form if the window cannot open)      |            |-> pair_purifier
     #        |                                                    |            `-> pair_finish
-    #        `-- pairing_timed_out (menu: try again / close) <----'
+    #        |-- pairing_timed_out (menu: try again / close) <----|
+    #        `-- paired_purifier_asked (menu; its window may still be open) <--'
     #
     #   pair_again (choose one; skipped if there is only one) -> wait_pair_again (progress)
     #        ^                                                      |-> pairing_timed_out
@@ -936,12 +938,15 @@ class OpenixOptionsFlow(OptionsFlow):
         if self._wait_task is None:
             error = ""
             error_detail = ""
+            previous = self._window
             try:
                 if self._pair_again_id is None:
                     # Opens the window, or extends a running one
                     self._window = await hub.async_start_pairing()
                 else:
                     self._window = await hub.async_start_pairing(pair_again_id=self._pair_again_id)
+                if self._window is not previous:
+                    self._refused_shown.clear()
             except OSError as err:
                 error, error_detail = "auth_port_busy", str(err)
             except Exception as err:  # noqa: BLE001
@@ -958,7 +963,8 @@ class OpenixOptionsFlow(OptionsFlow):
             self._wait_task = self.hass.async_create_background_task(
                 # A purifier named earlier in this wizard may be the one to pair again now
                 hub.async_wait_for_pairing(
-                    tuple(self._handled) if self._pair_again_id is None else ()
+                    tuple(self._handled) if self._pair_again_id is None else (),
+                    refused_seen=tuple(self._refused_shown),
                 ),
                 "openix_wait_for_pairing",
                 # Not done before the progress screen is shown: Home Assistant would hand the menu
@@ -1062,13 +1068,16 @@ class OpenixOptionsFlow(OptionsFlow):
     async def async_step_paired_purifier_asked(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """No new purifier came, but one that is already paired asked for a certificate.
+        """A purifier that is already paired asked for a certificate and was refused.
 
-        Usually the user ran the helper for it. Any device can cause this too, so it is only
-        shown, never acted on.
+        Usually the user ran the helper for it. It is offline from then on and gives up asking
+        after about two minutes (C545, 2026-12-22), so this is shown at once. Any device can
+        cause it too, so nothing is done about it: the window stays open for new purifiers, and
+        each purifier interrupts the wait only once per window.
         """
         hub = self._get_hub()
         refused = hub.refused_known if hub is not None else {}
+        self._refused_shown.update(refused)
         return self.async_show_menu(
             step_id="paired_purifier_asked",
             menu_options=["pair_again", "pair_purifier", "pair_finish"],
@@ -1083,7 +1092,7 @@ class OpenixOptionsFlow(OptionsFlow):
     async def async_step_pairing_timed_out(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """The window closed before a purifier paired."""
+        """No purifier paired: the window closed, or a paired one asked for a certificate."""
         if self._pair_again_id is not None:
             return self.async_show_menu(
                 step_id="pairing_timed_out",

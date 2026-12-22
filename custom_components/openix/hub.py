@@ -733,6 +733,7 @@ class OpenixHub:
             if known is None:
                 return None
             self.refused_known[known] = peer_ip
+            self._pairing_changed.set()
             return Refusal(
                 "already_paired", "it is already paired; to pair it again, use Re-pair a Purifier"
             )
@@ -840,12 +841,17 @@ class OpenixHub:
         await self.auth_server.async_stop()
         self._pairing_changed.set()
 
-    async def async_wait_for_pairing(self, already_seen: Collection[str] = ()) -> str | None:
+    async def async_wait_for_pairing(
+        self, already_seen: Collection[str] = (), *, refused_seen: Collection[str] | None = None
+    ) -> str | None:
         """Wait for the next purifier paired in this window.
 
         Returns its device id, or None once the window has closed without one. Pass the
         ids already handled to wait for a further purifier in the same window. One that is
         deleted and paired again counts as a further one.
+
+        With `refused_seen` it also returns None, with the window still open, as soon as a
+        paired purifier not listed there was refused (see `refused_known`).
         """
         seen = set(already_seen)
         while True:
@@ -854,6 +860,8 @@ class OpenixHub:
                 if device_id not in seen:
                     return device_id
             if not self.pairing_active:
+                return None
+            if refused_seen is not None and not self.refused_known.keys() <= set(refused_seen):
                 return None
             self._pairing_changed.clear()
             await self._pairing_changed.wait()

@@ -414,6 +414,68 @@ async def test_pair_new_names_the_paired_purifier_that_asked_and_leads_to_re_pai
     options.async_abort(flow_id)
 
 
+async def _ask_and_be_refused(unit: FakePurifier, hub: OpenixHub) -> None:
+    reply = await unit._auth_get(hub.auth_port, f"/auth/register/token/{unit.mac}")
+    assert reply["headers"]["resultCode"] == "F100"
+
+
+async def test_the_wizard_says_at_once_that_a_paired_purifier_asked_and_keeps_the_window_open(
+    hass: HomeAssistant, hub, wizard, options, new_unit
+) -> None:
+    # Seen on a C545: it stops asking after two minutes, long before the window ends
+    await _pair_new(hub, hass, new_unit)
+    flow_id, _result = await wizard()
+    await _ask_and_be_refused(new_unit, hub)
+    result = await _advance(hass, flow_id)
+    assert result["step_id"] == "paired_purifier_asked"
+    assert "(5566)" in result["description_placeholders"]["purifiers"]
+    assert hub.pairing_active
+
+    result = await _select(options, flow_id, "pair_finish")
+    assert result["reason"] == "pairing_complete"
+    await hass.async_block_till_done()
+    assert not hub.pairing_active
+
+
+async def test_a_paired_purifier_that_keeps_asking_interrupts_the_wait_for_a_new_one_only_once(
+    hass: HomeAssistant, hub, wizard, options, new_unit, next_unit
+) -> None:
+    await _pair_new(hub, hass, new_unit)
+    flow_id, _result = await wizard()
+    await _ask_and_be_refused(new_unit, hub)
+    await _advance(hass, flow_id)
+
+    result = await _select(options, flow_id, "pair_purifier")
+    assert result["type"] is FlowResultType.SHOW_PROGRESS
+    await _ask_and_be_refused(new_unit, hub)
+    await asyncio.sleep(0.1)
+    result = await _advance(hass, flow_id)
+    assert result["type"] is FlowResultType.SHOW_PROGRESS
+
+    await _pair(next_unit, hub)
+    result = await _advance(hass, flow_id)
+    assert result["step_id"] == "name_purifier"
+    assert result["description_placeholders"]["short_id"] == "2211"
+    options.async_abort(flow_id)
+
+
+async def test_a_new_purifier_that_pairs_while_the_already_paired_screen_is_shown_is_not_lost(
+    hass: HomeAssistant, hub, wizard, options, new_unit, next_unit
+) -> None:
+    await _pair_new(hub, hass, new_unit)
+    flow_id, _result = await wizard()
+    await _ask_and_be_refused(new_unit, hub)
+    result = await _advance(hass, flow_id)
+    assert result["step_id"] == "paired_purifier_asked"
+    await _pair(next_unit, hub)
+
+    await _select(options, flow_id, "pair_purifier")
+    result = await _advance(hass, flow_id)
+    assert result["step_id"] == "name_purifier"
+    assert result["description_placeholders"]["short_id"] == "2211"
+    options.async_abort(flow_id)
+
+
 async def test_a_purifier_that_pairs_before_pair_another_is_chosen_still_gets_the_naming_screen(
     hass: HomeAssistant, hub, wizard, options, new_unit, next_unit
 ) -> None:
@@ -428,6 +490,40 @@ async def test_a_purifier_that_pairs_before_pair_another_is_chosen_still_gets_th
     result = await _advance(hass, flow_id)
     assert result["step_id"] == "name_purifier"
     assert result["description_placeholders"]["short_id"] == "2211"
+    options.async_abort(flow_id)
+
+
+async def test_a_paired_purifier_that_asks_in_a_later_window_is_reported_again(
+    hass: HomeAssistant, hub, wizard, options, new_unit
+) -> None:
+    await _pair_new(hub, hass, new_unit)
+    flow_id, _result = await wizard()
+    await _ask_and_be_refused(new_unit, hub)
+    await _advance(hass, flow_id)
+    await hub.async_stop_pairing()
+
+    result = await _select(options, flow_id, "pair_purifier")
+    assert result["type"] is FlowResultType.SHOW_PROGRESS
+    await _ask_and_be_refused(new_unit, hub)
+    result = await _advance(hass, flow_id)
+    assert result["step_id"] == "paired_purifier_asked"
+    options.async_abort(flow_id)
+
+
+async def test_re_pairing_from_the_already_paired_screen_replaces_the_window_that_is_still_open(
+    hass: HomeAssistant, hub, wizard, options, new_unit
+) -> None:
+    await _pair_new(hub, hass, new_unit)
+    flow_id, _result = await wizard()
+    await _ask_and_be_refused(new_unit, hub)
+    await _advance(hass, flow_id)
+
+    result = await _select(options, flow_id, "pair_again")
+    assert result["progress_action"] == "wait_for_purifier_again"
+    await new_unit.drop()
+    await _pair(new_unit, hub)
+    result = await _advance(hass, flow_id)
+    assert result["step_id"] == "pair_again_done"
     options.async_abort(flow_id)
 
 
