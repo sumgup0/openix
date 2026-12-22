@@ -97,6 +97,8 @@ Fully decoded from `SocketIotBuilder`, `SocketIotBuilderSupport`, `CryptoIotUtil
      - `uint16_le(port)` (stock app sends `8883` / `0x22b3`)
      - `uint8(deviceRegion)` (`1` = US/TW, `2` = EU)
    - RX body (decrypted): `[0]` `retCode` (`0` = accepted).
+   - **`uri02` may have a longer path, within limits** (C545, `wifi_ver: 7596`, 2026-12-21): with `https://<host>/auth/<segment>` the unit appends to the whole address and asks for `/auth/<segment>/register/token/{MAC_UPPER}`. Addresses of 47 and 63 characters worked. With 71 the unit stopped answering at `DP0200`; the lengths in between were not tried, so Openix stays at 63 or below. Request #2 keeps the segment too: a full re-pairing with a 16 character segment on port 8443 worked, and the unit connected to the broker about 15 s after it got the certificate (2026-12-22, one C545, `wifi_ver: 7596`, `mcu_ver: 1.3.0`). Other models and firmware versions were not tried.
+   - A unit that gets only `404` from `/auth` asks 10 times, about 11.3 s apart, and then stops until its Wi-Fi button is held again.
 
 3. **`DP0300` (`00 03`) -> `DP0301` (`01 03`) — Wi-Fi AP Scan:**
    - TX: header only (`dataLength = 16`, no body).

@@ -45,6 +45,7 @@ from custom_components.openix.const import (  # noqa: E402
     DOMAIN,
 )
 from custom_components.openix.hub import OpenixHub  # noqa: E402
+from custom_components.openix.runtime import get_loaded_hub  # noqa: E402
 
 from openix_harness import (  # noqa: E402
     DEVICE_ID,
@@ -145,6 +146,8 @@ async def async_setup_openix(hass: HomeAssistant, entry: MockConfigEntry) -> Ope
     await hass.async_block_till_done()
     hub: OpenixHub = entry.runtime_data
     hub.mqtt_server.command_timeout_s = 0.3
+    # Looked up per request: a reload creates another hub
+    FakePurifier.window_key = staticmethod(lambda: getattr(get_loaded_hub(hass), "window_key", None))
     return hub
 
 

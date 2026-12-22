@@ -207,7 +207,8 @@ async def _ask(hub: OpenixHub, address: str, mac: str = MAC) -> dict | None:
     """Both /auth requests as a device at `address` would make them; None when refused."""
 
     async def get(path: str) -> dict:
-        reply = await hub.auth_server._route_request(path, address)
+        keyed = path.replace("/auth/", f"/auth/{hub.window_key}/", 1)
+        reply = await hub.auth_server._route_request(keyed, address)
         return json.loads(reply.split(b"\r\n\r\n", 1)[1])
 
     token = (await get(f"/auth/register/token/{mac}"))["body"].get("token")

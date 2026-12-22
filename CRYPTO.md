@@ -18,6 +18,7 @@ why it is still so.
 | Openix Local Device CA | RSA-2048, SHA-256, valid 25 years | `certs.py:_generate_local_device_ca` | Openix (R2) |
 | Which certificate a purifier may use | SHA-384 fingerprint of the certificate | `certs.py:certificate_fingerprint`, `issuance.py` | Openix |
 | One-time token at `/auth` | 10 random characters from Python's `secrets`, valid 5 minutes; a purifier being re-paired gets those of its last pairing, which are part of its device id | `auth_server.py` | Length and format follow Winix's server |
+| Key of a pairing window, part of the `/auth` address | 16 random letters and digits (about 95 bits) from Python's `secrets`; new for every window, only in memory; compared in constant time | `auth_server.py:new_window_key`, `_without_key` | Openix. Length: the firmware accepts about 63 characters for the whole address |
 | Wi-Fi setup over the purifier's hotspot | AES-128-ECB, key derived from the MAC and 4 random bytes that are sent in the clear | `provisioning.py` (own AES code in the Python helper, .NET in the PowerShell one), `tools/softap_provision.py` | Firmware |
 
 Two consequences worth knowing:
@@ -31,8 +32,10 @@ Two consequences worth knowing:
   password. It lasts a few seconds and there is no alternative in the stock firmware.
 
 The token proves only that the same party made both requests. It does not show that the requester is
-the purifier: anybody on the network can ask for it. What limits that is described in the
-[operations guide](docs/operations.md) under "Who gets a certificate".
+the purifier: in a window without a key, anybody on the network can ask for it. With one, the requester
+must have been given the address by the helper. The key passes through the hotspot encryption described
+above, so somebody recording that exchange in radio range can read it. What limits the rest is in the
+[operations guide](docs/operations.md) under "Who gets a certificate" and "Pairing key".
 
 ### Home Assistant, the relay and Amazon
 

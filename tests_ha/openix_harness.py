@@ -154,6 +154,9 @@ class FakePurifier:
     on a C545 on 2026-12-21). `device_id` is the id from the pairing before the test.
     """
 
+    # What the helper would put in the address right now: the key of the window that is open
+    window_key: Callable[[], str | None] = staticmethod(lambda: None)
+
     def __init__(
         self, pki: Pki, port: int, *, mac: str = MAC, device_id: str = DEVICE_ID, model: str = "C545"
     ) -> None:
@@ -195,6 +198,10 @@ class FakePurifier:
             self.device_id = f"{self.mac}_{token}"
 
     async def _auth_get(self, port: int, path: str) -> dict[str, Any]:
+        key = self.window_key()
+        if key:
+            # Part of the address the helper gives the unit, which builds its requests from it
+            path = path.replace("/auth/", f"/auth/{key}/", 1)
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ctx.minimum_version = ctx.maximum_version = ssl.TLSVersion.TLSv1_2
         ctx.set_ciphers("AES128-SHA256:AES256-SHA256")

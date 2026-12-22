@@ -19,6 +19,7 @@ from aiohttp import web
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.core import HomeAssistant
 
+from .auth_server import WINDOW_KEY_LEN
 from .const import (
     PAIR_PAGE_PATH,
     PAIR_PS1_PATH,
@@ -67,8 +68,15 @@ def mac_tail(mac: str) -> str:
     return bare[-4:].upper() if re.fullmatch(r"[0-9A-Fa-f]{12}", bare) else ""
 
 
-def pair_commands(ha_base: str) -> tuple[str, str]:
+# Stands in the page's commands until its script puts in the key. The helper rejects it.
+_KEY_PLACEHOLDER = "KEY_FROM_HOME_ASSISTANT"
+
+
+def pair_commands(ha_base: str, window_key: str | None = None) -> tuple[str, str]:
     """One copy-paste command per OS: download the helper to a temp file and run it.
+
+    `window_key` goes only into what the logged-in wizard shows: this module's views answer
+    without a login, so neither the page nor the helpers they serve may contain it.
 
     A temp file (not a pipe) keeps the keyboard free for the helper's questions.
     Returns (mac_linux_command, windows_powershell_command).
@@ -85,7 +93,8 @@ def pair_commands(ha_base: str) -> tuple[str, str]:
     mac = (
         '(f="$(mktemp "${TMPDIR:-/tmp}/openix_pair.XXXXXX")" && '
         """trap 'rm -f "$f"' EXIT INT && """
-        f'curl -fsSL {script_url} -o "$f" && python3 -I "$f")'
+        f'curl -fsSL {script_url} -o "$f" && python3 -I "$f"'
+        + (f" --window-key {window_key})" if window_key else ")")
     )
     # The same for Windows: a random name, and New-Item without -Force fails if it is taken. It must
     # end in .ps1 for -File. Stop makes a failed step end the command instead of running whatever is
@@ -95,8 +104,9 @@ def pair_commands(ha_base: str) -> tuple[str, str]:
         "& { $ErrorActionPreference='Stop'; "
         '$f="$env:TEMP\\openix_pair.$([guid]::NewGuid()).ps1"; $null=New-Item $f -ItemType File; '
         f"try {{ irm '{ps1_url}' -OutFile $f; "
-        "powershell -NoProfile -ExecutionPolicy Bypass -File $f } "
-        "finally { Remove-Item -LiteralPath $f } }; cmd /c exit $LASTEXITCODE"
+        "powershell -NoProfile -ExecutionPolicy Bypass -File $f"
+        + (f" -WindowKey {window_key}" if window_key else "")
+        + " } finally { Remove-Item -LiteralPath $f } }; cmd /c exit $LASTEXITCODE"
     )
     return mac, win
 
@@ -134,6 +144,7 @@ def render_pair_script(
     auth_url: str,
     mqtt_port: int,
     status_url: str = "",
+    key_required: bool = False,
 ) -> str:
     """Generate a zero-dependency Python 3 SoftAP provisioning script pre-filled for this HA."""
     return f'''#!/usr/bin/env python3
@@ -167,6 +178,7 @@ DEFAULT_BROKER_HOST = {broker_host!r}
 DEFAULT_AUTH_URL = {auth_url!r}
 DEFAULT_MQTT_PORT = {int(mqtt_port)}
 DEFAULT_STATUS_URL = {status_url!r}
+KEY_REQUIRED = {key_required!r}
 DEFAULT_CA_URL = "http://winix-iot-dev-repo.s3.amazonaws.com/rootCA/mqtt/AmazonRootCA1.pem"
 HOTSPOT_WAIT_S = 300
 CONFIRM_WAIT_S = 90
@@ -662,6 +674,12 @@ def finish_pairing(args, baseline, mac, seen):
 
 def run(args):
     print("\\n=== Openix Guided Purifier Pairer ===")
+    key = args.window_key
+    if (KEY_REQUIRED and not key) or (key and not re.fullmatch("[A-Za-z0-9]+", key)):
+        print("[ERROR] The key of this pairing window is missing or incomplete.")
+        print("        Copy the whole command from the pairing screen in Home Assistant and run that.\\n")
+        return 2
+    auth_url = args.auth_url + "/" + key if key else args.auth_url
     print(f"Target Home Assistant broker: {{args.broker_host}}:{{args.mqtt_port}}")
     print(f"Local setup endpoint:         {{args.auth_url}}\\n")
 
@@ -716,7 +734,7 @@ def run(args):
         print("[3/5] Sending Home Assistant local endpoints (DP0200)...")
         hdr2 = make_header(0x00, 0x02)
         body2 = bytearray(struct.pack("<H", 4))
-        for u in (DEFAULT_CA_URL, "", args.auth_url, args.broker_host):
+        for u in (DEFAULT_CA_URL, "", auth_url, args.broker_host):
             ub = u.encode("utf-8")
             body2.extend(struct.pack("<H", len(ub)) + ub)
         body2.extend(struct.pack("<H", args.mqtt_port))
@@ -788,6 +806,7 @@ def main():
     ap.add_argument("--mac", help="Purifier MAC (auto-detected if omitted)")
     ap.add_argument("--broker-host", default=DEFAULT_BROKER_HOST)
     ap.add_argument("--auth-url", default=DEFAULT_AUTH_URL)
+    ap.add_argument("--window-key", default="", help="Key of the open pairing window, shown by Home Assistant")
     ap.add_argument("--mqtt-port", type=int, default=DEFAULT_MQTT_PORT)
     ap.add_argument("--region", type=int, default=1, help="1=US/TW, 2=EU")
     ap.add_argument("--ssid", help="Home 2.4 GHz Wi-Fi name (interactive picker if omitted)")
@@ -837,6 +856,7 @@ param(
     [string]$Mac = "",
     [string]$BrokerHost = '@@BROKER_HOST@@',
     [string]$AuthUrl = '@@AUTH_URL@@',
+    [string]$WindowKey = "",
     [int]$MqttPort = @@MQTT_PORT@@,
     [int]$Region = 1,
     [string]$Ssid = "",
@@ -850,6 +870,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$KeyRequired = @@KEY_REQUIRED@@
 $DefaultCaUrl = "http://winix-iot-dev-repo.s3.amazonaws.com/rootCA/mqtt/AmazonRootCA1.pem"
 $Magic = [System.Text.Encoding]::ASCII.GetBytes("GEN2")
 
@@ -1175,6 +1196,13 @@ function Finish-Pairing([int]$baseline, [string]$mac, [string[]]$seen) {
 }
 
 Write-Host "`n=== Openix Guided Purifier Pairer (Windows) ===" -ForegroundColor Cyan
+if (($KeyRequired -and -not $WindowKey) -or ($WindowKey -and $WindowKey -notmatch '\A[A-Za-z0-9]+\z')) {
+    Write-Host "[ERROR] The key of this pairing window is missing or incomplete."
+    Write-Host "        Copy the whole command from the pairing screen in Home Assistant and run that.`n"
+    exit 2
+}
+$keyedAuthUrl = $AuthUrl
+if ($WindowKey) { $keyedAuthUrl = "$AuthUrl/$WindowKey" }
 Write-Host "Target Home Assistant broker: $BrokerHost`:$MqttPort"
 Write-Host "Local setup endpoint:         $AuthUrl`n"
 
@@ -1244,7 +1272,7 @@ try {
     $hdr2 = Make-Header 0 2
     $ms2 = New-Object System.IO.MemoryStream
     $b2 = Pack-U16 4; $ms2.Write($b2, 0, 2)
-    foreach ($u in @($DefaultCaUrl, "", $AuthUrl, $BrokerHost)) {
+    foreach ($u in @($DefaultCaUrl, "", $keyedAuthUrl, $BrokerHost)) {
         $ub = [System.Text.Encoding]::UTF8.GetBytes($u)
         $ul = Pack-U16 $ub.Length
         $ms2.Write($ul, 0, 2)
@@ -1394,6 +1422,7 @@ def render_pair_ps1(
     auth_url: str,
     mqtt_port: int,
     status_url: str = "",
+    key_required: bool = False,
 ) -> str:
     """Generate a zero-install Windows PowerShell SoftAP pairer using built-in .NET AES & TCP."""
     return (
@@ -1401,6 +1430,7 @@ def render_pair_ps1(
         .replace("@@AUTH_URL@@", _ps_single_quoted(auth_url))
         .replace("@@STATUS_URL@@", _ps_single_quoted(status_url))
         .replace("@@MQTT_PORT@@", str(int(mqtt_port)))
+        .replace("@@KEY_REQUIRED@@", "$true" if key_required else "$false")
     )
 
 
@@ -1431,6 +1461,7 @@ class OpenixPairPs1View(HomeAssistantView):
             auth_url=hub.auth_url,
             mqtt_port=hub.mqtt_port,
             status_url=f"{request.scheme}://{request.host}{PAIR_STATUS_PATH}",
+            key_required=hub.window_key is not None,
         )
         return web.Response(
             text=script,
@@ -1466,6 +1497,7 @@ class OpenixPairScriptView(HomeAssistantView):
             auth_url=hub.auth_url,
             mqtt_port=hub.mqtt_port,
             status_url=f"{request.scheme}://{request.host}{PAIR_STATUS_PATH}",
+            key_required=hub.window_key is not None,
         )
         return web.Response(
             text=script,
@@ -1548,7 +1580,9 @@ class OpenixPairPageView(HomeAssistantView):
                 headers=_NO_STORE,
             )
         ha_base = f"{request.scheme}://{request.host}"
-        mac_cmd, win_cmd = pair_commands(ha_base)
+        # Whether a key is needed is no secret; the key itself is never sent from here
+        key_required = bool(hub.get_pairing_snapshot().get("window_key_required"))
+        mac_cmd, win_cmd = pair_commands(ha_base, _KEY_PLACEHOLDER if key_required else None)
         # Over plain http (Home Assistant's LAN default) the script the commands download, which
         # then asks for the Wi-Fi password, travels unencrypted. This page arrives over the same
         # channel, so integrity cannot be fixed in-band; pairing must still work there, so say so.
@@ -1629,11 +1663,14 @@ class OpenixPairPageView(HomeAssistantView):
   <div class="card">
     <h2>1. Copy one command and paste it into a terminal</h2>
     <p class="sub">Do this while your computer is still on your home Wi-Fi. The command waits for you, so you can switch Wi-Fi after it starts.</p>
+    <div id="key-missing" class="warning" style="display:none"><strong>This page was opened without the key of the pairing window.</strong> Please copy the command from the pairing screen in Home Assistant, or open the link shown there.</div>
     {http_warning}
+    <div id="commands">
     <div class="cmd-head"><strong>Mac or Linux (Terminal)</strong><button class="copy" type="button" onclick="copyCmd('cmd-mac', this)">Copy</button></div>
     <pre id="cmd-mac">{html.escape(mac_cmd)}</pre>
     <div class="cmd-head"><strong>Windows (PowerShell)</strong><button class="copy" type="button" onclick="copyCmd('cmd-win', this)">Copy</button></div>
     <pre id="cmd-win">{html.escape(win_cmd)}</pre>
+    </div>
     <h2>2. Follow what the command says</h2>
     <ol>
       <li>Hold the purifier's <strong>Wi-Fi</strong> button for 3 seconds, even if its light already blinks.</li>
@@ -1663,6 +1700,22 @@ class OpenixPairPageView(HomeAssistantView):
   </div>
 </div>
 <script>
+// The link in Home Assistant carries the key after #, which browsers do not send to the server.
+// Only letters and digits: the command is pasted into a shell.
+const keyRequired = {"true" if key_required else "false"};
+if (keyRequired) {{
+  const found = /^#([A-Za-z0-9]{{{WINDOW_KEY_LEN}}})$/.exec(location.hash);
+  if (found) {{
+    for (const id of ["cmd-mac", "cmd-win"]) {{
+      const el = document.getElementById(id);
+      el.textContent = el.textContent.replace("{_KEY_PLACEHOLDER}", found[1]);
+    }}
+  }} else {{
+    document.getElementById("commands").style.display = "none";
+    document.getElementById("key-missing").style.display = "block";
+  }}
+  addEventListener("hashchange", () => location.reload());
+}}
 function fallbackCopy(text, done) {{
   const ta = document.createElement("textarea");
   ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";

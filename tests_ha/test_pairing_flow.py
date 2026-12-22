@@ -96,7 +96,7 @@ async def test_pair_menu_choice_shows_progress_with_the_window_open_and_how_to_p
     assert result["progress_action"] == "wait_for_purifier"
     assert hub.pairing_active
     placeholders = result["description_placeholders"]
-    assert placeholders["pair_url"].endswith("/openix/pair")
+    assert hub.window_key and placeholders["pair_url"].endswith(f"/openix/pair#{hub.window_key}")
     assert "/openix/pair.py" in placeholders["mac_cmd"]
     assert "/openix/pair.ps1" in placeholders["win_cmd"]
     options.async_abort(flow_id)

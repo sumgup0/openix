@@ -173,7 +173,7 @@
       },
       "pair_purifier": {
         "title": "Pair a Winix Purifier",
-        "description": "Home Assistant could not open the pairing window.\n\nDetails: {error_detail}\n\nSelect Submit to try again.",
+        "description": "The pairing window is not open yet.\n\nDetails: {error_detail}\n\nSelect Submit to continue.",
         "data": {}
       },
       "hub_settings": {
@@ -212,7 +212,7 @@
       },
       "wait_pair_again": {
         "title": "Re-pair a purifier",
-        "description": "Home Assistant could not open the pairing window.\n\nDetails: {error_detail}\n\nSelect Submit to try again.",
+        "description": "The pairing window is not open yet.\n\nDetails: {error_detail}\n\nSelect Submit to continue.",
         "data": {}
       },
       "pair_again_done": {
@@ -282,6 +282,7 @@
       "cert_error": "Certificate operation failed.",
       "invalid_hostname": "Enter a full hostname such as openix.yourdomain.com (no https://, path or port).",
       "pairing_failed": "Could not open the pairing window. See the error detail below and the Home Assistant log.",
+      "no_window_key": "The setup address below is too long for the one-time key that normally protects pairing: a purifier accepts about 63 characters in all. You can still pair, but another device on your network could ask for the purifier's certificate first. Submit to pair without the key, or close this and use a shorter hostname.",
       "device_not_ready": "Home Assistant has not created the device yet. Select Submit again in a moment."
     },
     "abort": {
@@ -461,7 +462,7 @@
   "services": {
     "start_pairing": {
       "name": "Start purifier pairing",
-      "description": "Opens the temporary local HTTPS /auth endpoint so a Winix air purifier can be paired directly to Home Assistant.",
+      "description": "Opens the temporary local HTTPS /auth endpoint so a Winix air purifier can be paired directly to Home Assistant. The response contains window_key, which the pairing helper needs (option --window-key, or -WindowKey on Windows). If you do not ask for the response, the window opens without a key, and any device on your network can ask for a certificate.",
       "fields": {
         "duration": {
           "name": "Duration",

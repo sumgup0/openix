@@ -21,7 +21,14 @@ from homeassistant.const import (
     EVENT_HOMEASSISTANT_STOP,
     Platform,
 )
-from homeassistant.core import CoreState, Event, HomeAssistant, ServiceCall
+from homeassistant.core import (
+    CoreState,
+    Event,
+    HomeAssistant,
+    ServiceCall,
+    ServiceResponse,
+    SupportsResponse,
+)
 from homeassistant.exceptions import (
     ConfigEntryNotReady,
     HomeAssistantError,
@@ -221,19 +228,23 @@ def _register_services(hass: HomeAssistant) -> None:
             )
         return device_id
 
-    async def _svc_start_pairing(call: ServiceCall) -> None:
+    async def _svc_start_pairing(call: ServiceCall) -> ServiceResponse:
         hub = _loaded_hub()
         timeout_s = int(call.data.get("duration", DEFAULT_PAIRING_TIMEOUT_S))
         entity_id = call.data.get("entity_id")
         pair_again_id = _purifier_of(str(entity_id)) if entity_id else None
         try:
-            await hub.async_start_pairing(timeout_s=timeout_s, pair_again_id=pair_again_id)
+            # A caller that does not take the response could not give the key to the purifier
+            await hub.async_start_pairing(
+                timeout_s=timeout_s, pair_again_id=pair_again_id, with_key=call.return_response
+            )
         except (OSError, CertProvisionError) as err:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
                 translation_key="pairing_failed",
                 translation_placeholders={"error": str(err)},
             ) from err
+        return {"window_key": hub.window_key} if call.return_response else None
 
     async def _svc_stop_pairing(_call: ServiceCall) -> None:
         await _loaded_hub().async_stop_pairing()
@@ -287,6 +298,7 @@ def _register_services(hass: HomeAssistant) -> None:
                 vol.Optional("entity_id"): cv.entity_id,
             }
         ),
+        supports_response=SupportsResponse.OPTIONAL,
     )
     # The admin helper defaults to an empty schema that rejects extra keys; stop_pairing was
     # registered without a schema and so accepted (and ignored) any data, so keep that.

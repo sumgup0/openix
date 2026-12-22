@@ -798,6 +798,7 @@ class OpenixOptionsFlow(OptionsFlow):
         self._window: object | None = None  # the pairing window this wizard opened last
         self._refused_shown: set[str] = set()  # paired purifiers that asked in that window
         self._pair_again_id: str | None = None  # set while pairing a known purifier again
+        self._no_key_shown = False  # the user knows that the window will have no key
         # Set by the already-paired screen: Re-pair from there offers only the refused purifiers
         self._pair_again_choices: list[str] | None = None
 
@@ -845,8 +846,12 @@ class OpenixOptionsFlow(OptionsFlow):
 
     def _progress_placeholders(self) -> dict[str, str]:
         ha_base = _ha_base_url(self.hass)
-        mac_cmd, win_cmd = pair_commands(ha_base)
-        return {"pair_url": f"{ha_base}{PAIR_PAGE_PATH}", "mac_cmd": mac_cmd, "win_cmd": win_cmd}
+        hub = self._get_hub()
+        key = hub.window_key if hub is not None else None
+        mac_cmd, win_cmd = pair_commands(ha_base, key)
+        # A browser keeps what follows # to itself; the page's own script reads it there
+        pair_url = f"{ha_base}{PAIR_PAGE_PATH}" + (f"#{key}" if key else "")
+        return {"pair_url": pair_url, "mac_cmd": mac_cmd, "win_cmd": win_cmd}
 
     async def async_step_pair_purifier(
         self, user_input: dict[str, Any] | None = None
@@ -955,6 +960,14 @@ class OpenixOptionsFlow(OptionsFlow):
             return self.async_abort(reason="hub_not_running")
 
         if self._wait_task is None:
+            if not hub.window_key_fits and not self._no_key_shown:
+                self._no_key_shown = True
+                return self.async_show_form(
+                    step_id=step_id,
+                    data_schema=vol.Schema({}),
+                    errors={"base": "no_window_key"},
+                    description_placeholders={"error_detail": hub.auth_url},
+                )
             error = ""
             error_detail = ""
             previous = self._window
