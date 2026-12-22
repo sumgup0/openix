@@ -440,7 +440,7 @@
     },
     "purifier_identity_used": {
       "title": "Another device tried to connect as {name}",
-      "description": "**{name}** is connected, but a second device tried to connect in its place with a different certificate and was refused.\n\nChange something on {name} in Home Assistant, for example the fan speed. If the purifier reacts, nothing is needed: you can ignore this message, but it is worth finding out which device it was (the Home Assistant log has its address). If the purifier does not react, the connected device is not your purifier: open Configure on the Openix integration and choose Re-pair a Purifier. This message goes away once you re-pair or delete the purifier, or when Home Assistant restarts."
+      "description": "While **{name}** was connected, a second device tried to connect in its place with a different certificate and was refused.\n\nChange something on {name} in Home Assistant, for example the fan speed. If the purifier reacts, nothing is needed: you can ignore this message, but it is worth finding out which device it was (the Home Assistant log has its address). If the purifier does not react, the connected device is not your purifier: open Configure on the Openix integration and choose Re-pair a Purifier. This message goes away once you re-pair or delete the purifier, or when Home Assistant restarts."
     },
     "pairing_second_address": {
       "title": "Two devices asked to be the same purifier",

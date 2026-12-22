@@ -374,7 +374,7 @@ class OpenixHub:
         self._contested_now: set[str] = set()
         self._contested: dict[str, None] = {}
         # Purifiers with a repair issue about a refused certificate, and whether the purifier
-        # was connected at that moment
+        # was connected during any of those refusals
         self._refused: dict[str, bool] = {}
         self._newly_paired_ids: list[str] = []
         self._pairing_changed = asyncio.Event()
@@ -834,8 +834,12 @@ class OpenixHub:
         return None
 
     def _on_certificate_refused(self, dev: OpenixDevice) -> None:
-        if self._refused.get(dev.device_id) == dev.connected:
-            return  # reported already; it keeps retrying
+        reported = self._refused.get(dev.device_id)
+        if reported or reported == dev.connected:
+            # Reported already; it keeps retrying. Once two devices have claimed to be this
+            # purifier, a refusal while it is offline must not turn that into the milder issue,
+            # which the wrong device could then clear by reconnecting.
+            return
         self._refused[dev.device_id] = dev.connected
         entry = purifier_device_entry(self.hass, dev.device_id)
         async_raise_refused_issue(

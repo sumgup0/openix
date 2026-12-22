@@ -88,6 +88,20 @@ async def test_an_offline_purifier_with_the_wrong_certificate_is_reported_until_
     await wait_for(lambda: _issue(hass) is None, message="issue cleared")
 
 
+async def test_a_refusal_while_offline_does_not_soften_the_warning_about_another_device(
+    hass: HomeAssistant, hub: OpenixHub, online, intruder: FakePurifier
+) -> None:
+    purifier: FakePurifier = await online(A02="1")
+    await _refused(intruder)
+    await purifier.drop()
+    await wait_for(lambda: not hub.devices[DEVICE_ID].connected)
+    await _refused(intruder)
+    assert _issue_key(hass) == "purifier_identity_used"
+    await purifier.connect()
+    await wait_for(lambda: hub.devices[DEVICE_ID].connected)
+    assert _issue_key(hass) == "purifier_identity_used"
+
+
 async def test_re_pairing_settles_the_warning_about_another_device(
     hass: HomeAssistant, hub: OpenixHub, online, intruder: FakePurifier
 ) -> None:
