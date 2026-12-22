@@ -387,6 +387,10 @@ class OpenixHub:
 
         self._renewal_task: asyncio.Task[Any] | None = None
         self._pairing_timeout_task: asyncio.Task[Any] | None = None
+        # Held for the whole of every start and stop of a pairing window. A start awaits the
+        # listener after it chose the window's key and purpose: a second call in that gap would
+        # see no open window and replace the first one, key and all.
+        self._pairing_lock = asyncio.Lock()
         self._background_saves: set[asyncio.Task[None]] = set()
         self._recovery_tasks: set[asyncio.Task[Any]] = set()
         self._grace_timers: dict[str, asyncio.TimerHandle] = {}
@@ -841,7 +845,18 @@ class OpenixHub:
 
         Returns a marker for this window (the same one when it was extended), so that whoever
         opened it does not close a later one: see `is_open_window`.
+
+        Starts and stops run one after the other (`_pairing_lock`).
         """
+        async with self._pairing_lock:
+            return await self._async_start_pairing_locked(
+                timeout_s, pair_again_id=pair_again_id, with_key=with_key
+            )
+
+    async def _async_start_pairing_locked(
+        self, timeout_s: int, *, pair_again_id: str | None, with_key: bool
+    ) -> object:
+        """`async_start_pairing` for a caller that holds `_pairing_lock`."""
         chosen = self.devices.get(pair_again_id) if pair_again_id is not None else None
         if chosen is not None:
             pair_again_id = self._id_in_use(_normalize_mac(chosen.mac_hint))
@@ -853,7 +868,7 @@ class OpenixHub:
         if self.pairing_active and (
             pair_again_id or self._pair_again_id or (needs_key and self.window_key is None)
         ):
-            await self.async_stop_pairing()
+            await self._async_stop_pairing_locked()
         self._pair_again_id = pair_again_id
         if not self.pairing_active:
             # A fresh window; extending a running one keeps what was paired in it
@@ -907,6 +922,11 @@ class OpenixHub:
 
     async def async_stop_pairing(self) -> None:
         """Close the temporary local HTTPS /auth listener."""
+        async with self._pairing_lock:
+            await self._async_stop_pairing_locked()
+
+    async def _async_stop_pairing_locked(self) -> None:
+        """`async_stop_pairing` for a caller that holds `_pairing_lock`."""
         if self._pairing_timeout_task is not None:
             self._pairing_timeout_task.cancel()
             self._pairing_timeout_task = None

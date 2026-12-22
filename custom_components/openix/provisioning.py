@@ -179,6 +179,7 @@ DEFAULT_AUTH_URL = {auth_url!r}
 DEFAULT_MQTT_PORT = {int(mqtt_port)}
 DEFAULT_STATUS_URL = {status_url!r}
 KEY_REQUIRED = {key_required!r}
+WINDOW_KEY_LEN = {int(WINDOW_KEY_LEN)}
 DEFAULT_CA_URL = "http://winix-iot-dev-repo.s3.amazonaws.com/rootCA/mqtt/AmazonRootCA1.pem"
 HOTSPOT_WAIT_S = 300
 CONFIRM_WAIT_S = 90
@@ -607,6 +608,14 @@ def refusal_of(status, mac, seen):
     return stage if stage in ("already_paired", "other_purifier", "second_address") else ""
 
 
+def key_refused_since(status, seen):
+    """Whether Home Assistant refused a request for a wrong or missing key since we started.
+
+    Such a request names no purifier, and any device on the network can send one: only a hint.
+    """
+    return any(e.get("stage") == "window_key" and event_key(e) not in seen for e in status_events(status))
+
+
 def finish_pairing(args, baseline, mac, seen):
     print("\\n[SUCCESS] Credentials sent!")
     print("  -> The purifier now switches off its setup Wi-Fi. Your computer normally hops back to your")
@@ -621,11 +630,13 @@ def finish_pairing(args, baseline, mac, seen):
     reached = False
     window_closed = False
     refusal = ""
+    key_refused = False
     try:
         while True:
             status = fetch_status(args.status_url)
             if status is not None:
                 reached = True
+                key_refused = key_refused or key_refused_since(status, seen)
                 try:
                     count = int(status.get("newly_paired_count", 0) or 0)
                 except (TypeError, ValueError):
@@ -670,14 +681,20 @@ def finish_pairing(args, baseline, mac, seen):
     print("  1. The purifier's Wi-Fi light is solid. If it still blinks, hold the Wi-Fi button 3 seconds and run this helper again.")
     print("  2. This computer is back on your home Wi-Fi, and the Home Assistant pairing screen is still open.")
     print(f"  3. Your router resolves {{args.broker_host}} to Home Assistant's address.\\n")
+    if key_refused:
+        print("[NOTE] Home Assistant refused a request with a wrong or missing pairing key. If that was this purifier,")
+        print("       copy the command from Home Assistant again (the key changes with every pairing window), hold")
+        print("       the purifier's Wi-Fi button again and run that command.\\n")
 
 
 def run(args):
     print("\\n=== Openix Guided Purifier Pairer ===")
     key = args.window_key
-    if (KEY_REQUIRED and not key) or (key and not re.fullmatch("[A-Za-z0-9]+", key)):
+    if (KEY_REQUIRED and not key) or (
+        key and (len(key) != WINDOW_KEY_LEN or not re.fullmatch("[A-Za-z0-9]+", key))
+    ):
         print("[ERROR] The key of this pairing window is missing or incomplete.")
-        print("        Copy the whole command from the pairing screen in Home Assistant and run that.\\n")
+        print("        Copy the whole command from the pairing screen in Home Assistant again and run that.\\n")
         return 2
     auth_url = args.auth_url + "/" + key if key else args.auth_url
     print(f"Target Home Assistant broker: {{args.broker_host}}:{{args.mqtt_port}}")
@@ -871,6 +888,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $KeyRequired = @@KEY_REQUIRED@@
+$WindowKeyLen = @@WINDOW_KEY_LEN@@
 $DefaultCaUrl = "http://winix-iot-dev-repo.s3.amazonaws.com/rootCA/mqtt/AmazonRootCA1.pem"
 $Magic = [System.Text.Encoding]::ASCII.GetBytes("GEN2")
 
@@ -1131,6 +1149,16 @@ function Get-PairRefusal($st, [string]$mac, [string[]]$seen) {
     return ""
 }
 
+# Whether Home Assistant refused a request for a wrong or missing key since we started.
+# Such a request names no purifier, and any device on the network can send one: only a hint.
+function Test-KeyRefused($st, [string[]]$seen) {
+    foreach ($e in (Get-PairEvents $st)) {
+        if ($e.PSObject.Properties['stage'] -and [string]$e.stage -eq 'window_key' -and
+            ($seen -notcontains (Get-EventKey $e))) { return $true }
+    }
+    return $false
+}
+
 function Finish-Pairing([int]$baseline, [string]$mac, [string[]]$seen) {
     Write-Host "`n[SUCCESS] Credentials sent!" -ForegroundColor Green
     Write-Host "  -> The purifier now switches off its setup Wi-Fi. Your PC normally hops back to your"
@@ -1146,10 +1174,12 @@ function Finish-Pairing([int]$baseline, [string]$mac, [string[]]$seen) {
     $reached = $false
     $closed = $false
     $refusal = ""
+    $keyRefused = $false
     while ($true) {
         $st = Get-PairStatus $StatusUrl
         if ($st) {
             $reached = $true
+            if (-not $keyRefused) { $keyRefused = Test-KeyRefused $st $seen }
             if ((Get-PairCount $st) -gt $baseline) {
                 Write-Host "`n[DONE] Your purifier is connected to Home Assistant." -ForegroundColor Green
                 Write-Host "       Go back to the Home Assistant screen to finish.`n"
@@ -1193,12 +1223,18 @@ function Finish-Pairing([int]$baseline, [string]$mac, [string[]]$seen) {
     Write-Host "  1. The purifier's Wi-Fi light is solid. If it still blinks, hold the Wi-Fi button 3 seconds and run this helper again."
     Write-Host "  2. This PC is back on your home Wi-Fi, and the Home Assistant pairing screen is still open."
     Write-Host "  3. Your router resolves $BrokerHost to Home Assistant's address.`n"
+    if ($keyRefused) {
+        Write-Host "[NOTE] Home Assistant refused a request with a wrong or missing pairing key. If that was this purifier,"
+        Write-Host "       copy the command from Home Assistant again (the key changes with every pairing window), hold"
+        Write-Host "       the purifier's Wi-Fi button again and run that command.`n"
+    }
 }
 
 Write-Host "`n=== Openix Guided Purifier Pairer (Windows) ===" -ForegroundColor Cyan
-if (($KeyRequired -and -not $WindowKey) -or ($WindowKey -and $WindowKey -notmatch '\A[A-Za-z0-9]+\z')) {
+if (($KeyRequired -and -not $WindowKey) -or
+    ($WindowKey -and ($WindowKey.Length -ne $WindowKeyLen -or $WindowKey -notmatch '\A[A-Za-z0-9]+\z'))) {
     Write-Host "[ERROR] The key of this pairing window is missing or incomplete."
-    Write-Host "        Copy the whole command from the pairing screen in Home Assistant and run that.`n"
+    Write-Host "        Copy the whole command from the pairing screen in Home Assistant again and run that.`n"
     exit 2
 }
 $keyedAuthUrl = $AuthUrl
@@ -1431,6 +1467,7 @@ def render_pair_ps1(
         .replace("@@STATUS_URL@@", _ps_single_quoted(status_url))
         .replace("@@MQTT_PORT@@", str(int(mqtt_port)))
         .replace("@@KEY_REQUIRED@@", "$true" if key_required else "$false")
+        .replace("@@WINDOW_KEY_LEN@@", str(int(WINDOW_KEY_LEN)))
     )
 
 

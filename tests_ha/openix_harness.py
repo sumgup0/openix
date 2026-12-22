@@ -198,7 +198,14 @@ class FakePurifier:
             self.device_id = f"{self.mac}_{token}"
 
     async def _auth_get(self, port: int, path: str) -> dict[str, Any]:
-        key = self.window_key()
+        return (await self.auth_request(port, path, key=self.window_key()))[1]
+
+    async def auth_request(self, port: int, path: str, *, key: str | None) -> tuple[int, dict[str, Any]]:
+        """One request to the local /auth server with this key in the address (None: none).
+
+        Returns the HTTP status and the JSON body. `provision()` always passes the key of the
+        open window; this is for asking without it or with a wrong one.
+        """
         if key:
             # Part of the address the helper gives the unit, which builds its requests from it
             path = path.replace("/auth/", f"/auth/{key}/", 1)
@@ -215,7 +222,8 @@ class FakePurifier:
             )
             await writer.drain()
             raw = await asyncio.wait_for(reader.read(), timeout=30)
-            return json.loads(raw.split(b"\r\n\r\n", 1)[1])
+            head, body = raw.split(b"\r\n\r\n", 1)
+            return int(head.split()[1]), json.loads(body)
         finally:
             writer.close()
             with contextlib.suppress(Exception):

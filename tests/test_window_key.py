@@ -25,8 +25,10 @@ from test_provisioning import (
     BROKER,
     HOME_BSSID,
     PORT,
+    FakeHomeAssistant,
     FakePurifier,
     _fake_hub,
+    _helper_output,
     _page_request,
     _run_ps1,
     _run_py,
@@ -217,10 +219,12 @@ def key_required(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(test_provisioning, name, keyed)
 
 
-def _run_helper(kind: str, tmp_path: Path, *key: str):
+def _run_helper(kind: str, tmp_path: Path, *key: str, status_url: str = ""):
     srv = FakePurifier("lower", [("Home WiFi", HOME_BSSID)])
     option = ("--window-key",) if kind == "py" else ("-WindowKey",)
     argv = (*option, *key) if key else ()
+    if status_url:
+        argv = (*argv, "--status-url" if kind == "py" else "-StatusUrl", status_url)
     try:
         if kind == "py":
             res = _run_py(tmp_path, srv, "--mac", MAC_COLONS, "--ssid", "Home WiFi", "--password", "pw", *argv)
@@ -250,6 +254,63 @@ def test_the_helper_stops_before_touching_the_purifier_without_a_usable_key(
     assert res.returncode == 2, res.stdout + res.stderr
     assert "Copy the whole command from the pairing screen in Home Assistant" in res.stdout
     assert srv.received == {}
+
+
+@pytest.mark.parametrize("kind", _HELPERS)
+@pytest.mark.parametrize("length", [WINDOW_KEY_LEN - 1, WINDOW_KEY_LEN, WINDOW_KEY_LEN + 1])
+def test_the_helper_accepts_only_a_key_of_the_full_length_and_checks_before_any_network_use(
+    tmp_path: Path, kind: str, length: int, key_required: None
+) -> None:
+    """A key cut short when copying would otherwise only show up as a purifier that never pairs."""
+    ha = FakeHomeAssistant([0, 1])  # a good pairing is confirmed at once
+    try:
+        res, srv = _run_helper(kind, tmp_path, (KEY + OLD_KEY)[:length], status_url=ha.url)
+    finally:
+        ha.close()
+    if length == WINDOW_KEY_LEN:
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert srv.received["dp0200"]["uris"][2] == f"{AUTH}/{KEY}"
+        return
+    assert res.returncode == 2, res.stdout + res.stderr
+    assert "Copy the whole command from the pairing screen in Home Assistant again" in res.stdout
+    assert srv.received == {} and ha.requests == 0
+
+
+def test_the_helpers_take_the_length_of_the_key_from_the_integration() -> None:
+    settings = {"broker_host": BROKER, "auth_url": AUTH, "mqtt_port": PORT}
+    assert f"\nWINDOW_KEY_LEN = {WINDOW_KEY_LEN}\n" in render_pair_script(**settings)
+    assert f"\n$WindowKeyLen = {WINDOW_KEY_LEN}\n" in render_pair_ps1(**settings)
+
+
+def _key_refusal(time_: str) -> dict[str, str]:
+    # As /openix/pair/status shows it: such a request names no purifier
+    return {"time": time_, "level": "warning", "message": "refused", "stage": "window_key", "mac_tail": ""}
+
+
+_KEY_HINT = "wrong or missing pairing key"
+
+
+@pytest.mark.parametrize("kind", _HELPERS)
+def test_the_helper_mentions_a_request_without_the_right_key_when_the_purifier_does_not_show_up(
+    tmp_path: Path, kind: str
+) -> None:
+    ha = FakeHomeAssistant([0], events=[[], [_key_refusal("10:00:30")]])
+    out = _helper_output(kind, tmp_path, ha, "1")
+    assert "has not shown up" in out
+    assert _KEY_HINT in out and "the key changes with every pairing window" in out
+
+
+@pytest.mark.parametrize("kind", _HELPERS)
+def test_a_request_without_the_right_key_neither_ends_the_wait_nor_is_mentioned_when_old_or_paired(
+    tmp_path: Path, kind: str
+) -> None:
+    # Any device on the network can send one: the helper keeps waiting for the purifier
+    events = [[], [_key_refusal("10:00:30")]]
+    out = _helper_output(kind, tmp_path, FakeHomeAssistant([0, 0, 1], events=events), "30")
+    assert "[DONE]" in out and _KEY_HINT not in out
+    old = _key_refusal("09:00:00")
+    out = _helper_output(kind, tmp_path, FakeHomeAssistant([0], events=[[old], [old]]), "1")
+    assert "has not shown up" in out and _KEY_HINT not in out
 
 
 def test_the_served_helpers_only_say_that_a_key_is_needed() -> None:

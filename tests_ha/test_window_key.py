@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -105,6 +106,34 @@ async def test_nothing_that_needs_no_login_and_no_log_contains_the_key(
     hass.config_entries.options.async_abort(result["flow_id"])
 
 
+async def test_the_open_listener_gives_nothing_to_a_device_without_the_key_or_with_a_wrong_one(
+    hass: HomeAssistant, hub: OpenixHub, purifier: FakePurifier, hass_client_no_auth
+) -> None:
+    await hub.async_start_pairing()
+    key = hub.window_key
+    assert key
+    wrong = "W" * len(key)
+    token_path = f"/auth/register/token/{MAC}"
+    for asked_with in (None, wrong):
+        assert await purifier.auth_request(hub.auth_port, token_path, key=asked_with) == (404, {"error": "not found"})
+    # Not even with the token of a request that had the key
+    status, body = await purifier.auth_request(hub.auth_port, token_path, key=key)
+    assert status == 200
+    cert_path = f"/auth/register/auth/{MAC}/{body['body']['token']}"
+    for asked_with in (None, wrong):
+        status, body = await purifier.auth_request(hub.auth_port, cert_path, key=asked_with)
+        assert (status, body) == (404, {"error": "not found"})
+    assert not hub._ledger.was_issued(MAC)
+
+    # Anything on the network can send such a request with any MAC it likes: the page that
+    # needs no login must not show part of it as if it were a purifier's
+    response = await (await hass_client_no_auth()).get("/openix/pair/status")
+    refusals = [event for event in (await response.json())["events"] if event["stage"] == "window_key"]
+    assert len(refusals) == 4
+    assert all(event["mac_tail"] == "" for event in refusals)
+    await hub.async_stop_pairing()
+
+
 # ------------------------------------------------------------------ the action
 
 
@@ -134,6 +163,31 @@ async def test_the_action_without_a_response_leaves_the_key_of_an_open_window_in
     key = hub.window_key
     await _start(hass, response=False)
     assert key and hub.window_key == key
+    await hub.async_stop_pairing()
+
+
+async def test_an_action_without_a_response_arriving_while_the_wizard_opens_its_window_leaves_the_key_in_place(
+    hass: HomeAssistant, hub: OpenixHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Starting the listener yields to a thread; slowed down here so that the second call is
+    # certain to arrive while the first one is still in it
+    real_start = hub.auth_server.async_start
+    entered = asyncio.Event()
+
+    async def slow_start() -> None:
+        entered.set()
+        await asyncio.sleep(0.2)
+        await real_start()
+
+    monkeypatch.setattr(hub.auth_server, "async_start", slow_start)
+    wizard = hass.async_create_task(hub.async_start_pairing())
+    await entered.wait()
+    key = hub.auth_server.window_key
+    automation = hass.async_create_task(hub.async_start_pairing(with_key=False))
+    first, second = await asyncio.gather(wizard, automation)
+    assert key and hub.window_key == key
+    assert second is first  # extended, not replaced
+    assert not any("without a pairing key" in event["message"] for event in hub.get_pairing_snapshot()["events"])
     await hub.async_stop_pairing()
 
 
