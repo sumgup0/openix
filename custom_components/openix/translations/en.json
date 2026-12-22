@@ -233,10 +233,10 @@
       },
       "paired_purifier_asked": {
         "title": "This purifier is already paired",
-        "description": "No new purifier connected, but one you already have asked for a new pairing: **{purifiers}**.\n\nIf you just ran the helper for it, choose Re-pair a purifier. If you did not, ignore this: nothing was given out, and the purifier stays paired.",
+        "description": "A purifier you already have asked for a new pairing: **{purifiers}**. It was refused, because Pair a New is only for purifiers Home Assistant does not know yet.\n\nIf you just ran the helper for it, it is offline now and does not come back by itself. Choose Re-pair a purifier, then run the helper again.\n\nIf you did not, ignore this: nothing was given out, and you can go on waiting for a new purifier.",
         "menu_options": {
           "pair_again": "Re-pair a purifier",
-          "pair_purifier": "Wait for a new purifier again",
+          "pair_purifier": "Wait for a new purifier",
           "pair_finish": "Close"
         }
       },
@@ -283,8 +283,8 @@
       "settings_saved": "Openix settings updated."
     },
     "progress": {
-      "wait_for_purifier": "Waiting for your purifier. Use a Mac, Windows or Linux computer (a phone can't do this step).\n\n1. Paste one command into a terminal:\n   - Mac or Linux: `{mac_cmd}`\n   - Windows PowerShell: `{win_cmd}`\n2. When it asks, hold the purifier's Wi-Fi button for 3 seconds, then join the **WINIX SMART** Wi-Fi network.\n3. Pick your home Wi-Fi (press Enter if it is the one shown) and type its password.\n\nPrefer a page with copy buttons and a checklist? Open {pair_url} on that computer.\n\nThis screen moves on by itself when the purifier connects.",
-      "wait_for_purifier_again": "Waiting for **{name}** to connect with its new pairing. It keeps its name, room and history. Use a Mac, Windows or Linux computer (a phone can't do this step).\n\n1. Paste one command into a terminal:\n   - Mac or Linux: `{mac_cmd}`\n   - Windows PowerShell: `{win_cmd}`\n2. When it asks, hold the purifier's Wi-Fi button for 3 seconds, then join the **WINIX SMART** Wi-Fi network.\n3. Pick your home Wi-Fi (press Enter if it is the one shown) and type its password.\n\nPrefer a page with copy buttons and a checklist? Open {pair_url} on that computer.\n\nThis screen moves on by itself when the purifier connects."
+      "wait_for_purifier": "Waiting for your purifier. Use a Mac, Windows or Linux computer (a phone can't do this step).\n\n1. Paste one command into a terminal:\n   - Mac or Linux: `{mac_cmd}`\n   - Windows PowerShell: `{win_cmd}`\n2. When it asks, hold the purifier's Wi-Fi button for 3 seconds (even if its light already blinks), then join the **WINIX SMART** Wi-Fi network.\n3. Pick your home Wi-Fi (press Enter if it is the one shown) and type its password.\n\nPrefer a page with copy buttons and a checklist? Open {pair_url} on that computer.\n\nThis screen moves on by itself when the purifier connects.",
+      "wait_for_purifier_again": "Waiting for **{name}** to connect with its new pairing. It keeps its name, room and history. Use a Mac, Windows or Linux computer (a phone can't do this step).\n\n1. Paste one command into a terminal:\n   - Mac or Linux: `{mac_cmd}`\n   - Windows PowerShell: `{win_cmd}`\n2. When it asks, hold the purifier's Wi-Fi button for 3 seconds (even if its light already blinks), then join the **WINIX SMART** Wi-Fi network.\n3. Pick your home Wi-Fi (press Enter if it is the one shown) and type its password.\n\nPrefer a page with copy buttons and a checklist? Open {pair_url} on that computer.\n\nThis screen moves on by itself when the purifier connects."
     }
   },
   "entity": {
