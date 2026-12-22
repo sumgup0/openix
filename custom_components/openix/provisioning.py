@@ -87,9 +87,16 @@ def pair_commands(ha_base: str) -> tuple[str, str]:
         """trap 'rm -f "$f"' EXIT INT && """
         f'curl -fsSL {script_url} -o "$f" && python3 -I "$f")'
     )
+    # The same for Windows: a random name, and New-Item without -Force fails if it is taken. It must
+    # end in .ps1 for -File. Stop makes a failed step end the command instead of running whatever is
+    # in the file; & { } keeps that setting and $f out of the user's session. finally also runs
+    # after Ctrl-C. The block always sets $? to True, so cmd reports the helper's status once more.
     win = (
-        f"$f=\"$env:TEMP\\openix_pair.ps1\"; irm '{ps1_url}' -OutFile $f; "
-        "powershell -NoProfile -ExecutionPolicy Bypass -File $f"
+        "& { $ErrorActionPreference='Stop'; "
+        '$f="$env:TEMP\\openix_pair.$([guid]::NewGuid()).ps1"; $null=New-Item $f -ItemType File; '
+        f"try {{ irm '{ps1_url}' -OutFile $f; "
+        "powershell -NoProfile -ExecutionPolicy Bypass -File $f } "
+        "finally { Remove-Item -LiteralPath $f } }; cmd /c exit $LASTEXITCODE"
     )
     return mac, win
 

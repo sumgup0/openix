@@ -11,7 +11,7 @@ from homeassistant.setup import async_setup_component
 
 from custom_components.openix.acme import CertProvisionError
 from custom_components.openix.certs import OpenixCertStore
-from custom_components.openix.const import BRIGHTNESS_OPTIONS, DOMAIN
+from custom_components.openix.const import BRIGHTNESS_OPTIONS, DOMAIN, FAN_SPEED_TO_CODE
 
 from openix_harness import DEVICE_ID, FakePurifier, wait_for
 
@@ -200,6 +200,17 @@ async def test_an_unknown_display_brightness_is_a_translated_error(hass: HomeAss
     texts = await async_get_translations(hass, "en", "exceptions", {DOMAIN})
     message = texts[f"component.{DOMAIN}.exceptions.unsupported_brightness.message"]
     assert all(level in message for level in BRIGHTNESS_OPTIONS)
+
+
+async def test_an_unknown_fan_speed_is_a_translated_error(hass: HomeAssistant, hub) -> None:
+    # The fan entity only sends known speeds; this is the hub call any other caller makes
+    with pytest.raises(HomeAssistantError) as err:
+        await hub.async_set_fan_speed(DEVICE_ID, "warp")
+    assert err.value.translation_domain == DOMAIN
+    assert err.value.translation_key == "unsupported_speed"
+    texts = await async_get_translations(hass, "en", "exceptions", {DOMAIN})
+    message = texts[f"component.{DOMAIN}.exceptions.unsupported_speed.message"]
+    assert all(speed in message for speed in FAN_SPEED_TO_CODE)
 
 
 async def test_start_pairing_with_a_purifier_pairs_only_that_one_again(
