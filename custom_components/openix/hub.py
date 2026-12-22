@@ -833,12 +833,17 @@ class OpenixHub:
         await self._async_save_states()
         async_dispatcher_send(self.hass, f"{SIGNAL_DEVICE_UPDATE}_{device_id}")
 
-    async def async_forget_device(self, device_id: str) -> bool:
-        """Drop a purifier that is gone for good; refused (False) while it is connected."""
+    async def async_forget_device(self, device_id: str) -> None:
+        """Drop a purifier and everything that would let it back in, closing its session."""
         dev = self.devices.get(device_id)
-        if dev is not None and dev.connected:
-            return False
-        self.devices.pop(device_id, None)
+        mac = _normalize_mac(dev.mac_hint) if dev is not None else ""
+        # First, so that it cannot rejoin while its session is still being closed
+        self._ledger.forget(device_id, mac)
+        self.auth_server.forget_mac(mac)
+        if device_id in self._newly_paired_ids:
+            # Paired again in this window, it has to be announced again
+            self._newly_paired_ids.remove(device_id)
+        await self.mqtt_server.async_remove_device(device_id)
         self._saved_sigs.pop(device_id, None)
         self._sw_versions.pop(device_id, None)
         handle = self._grace_timers.pop(device_id, None)
@@ -846,7 +851,6 @@ class OpenixHub:
             handle.cancel()
         await self._async_save_states()
         async_dispatcher_send(self.hass, SIGNAL_DEVICE_REMOVED, device_id)
-        return True
 
     def _on_pairing_device_connected(self, dev: OpenixDevice) -> None:
         if not self.pairing_active:

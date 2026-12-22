@@ -98,7 +98,7 @@ rules:
   repair-issues: done
   stale-devices:
     status: done
-    comment: A purifier that is no longer connected can be deleted from the device page.
+    comment: A purifier can be deleted from the device page; if it is connected, its session is closed.
 
   # Platinum
   async-dependency:

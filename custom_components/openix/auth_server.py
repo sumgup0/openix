@@ -242,6 +242,10 @@ class OpenixAuthServer:
             del self._tokens[min(self._tokens, key=lambda m: self._tokens[m][1])]
         self._tokens[mac_upper] = (token, now + _TOKEN_TTL_S)
 
+    def forget_mac(self, mac_upper: str) -> None:
+        """Drop a pending token: its purifier was removed and has to start over."""
+        self._tokens.pop(mac_upper, None)
+
     async def _route_request(self, path: str, peer_ip: str) -> bytes:
         now = time.monotonic()
 

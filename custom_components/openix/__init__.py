@@ -169,16 +169,19 @@ async def async_remove_entry(hass: HomeAssistant, entry: OpenixConfigEntry) -> N
 async def async_remove_config_entry_device(
     hass: HomeAssistant, entry: OpenixConfigEntry, device_entry: dr.DeviceEntry
 ) -> bool:
-    """Allow deleting a purifier from the UI once it is no longer connected.
+    """Allow deleting a purifier from the UI, connected or not.
 
-    A purifier that is still plugged in and paired would simply reconnect and reappear,
-    so removal is refused while its mTLS session is up.
+    Its certificate stops working here, so a unit that is still plugged in keeps retrying but
+    stays out until it is paired again. Refusing while it is connected would mean that a device
+    that should not be there could not be removed for as long as it stays connected.
     """
     hub = entry.runtime_data
     device_id = next(
         (ident for domain, ident in device_entry.identifiers if domain == DOMAIN), None
     )
-    return device_id is None or await hub.async_forget_device(device_id)
+    if device_id is not None:
+        await hub.async_forget_device(device_id)
+    return True
 
 
 async def _async_reload_entry(hass: HomeAssistant, entry: OpenixConfigEntry) -> None:

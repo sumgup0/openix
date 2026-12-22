@@ -560,6 +560,22 @@ class OpenixMqttServer:
             dev.state.mcu_version = mcu_version
         return dev
 
+    async def async_remove_device(self, device_id: str) -> None:
+        """Forget a purifier and close its session, if it has one.
+
+        The record goes before the socket is closed. The session then ends without publishing
+        anything, so nothing is set up again for a purifier that no longer exists. Whether it
+        may come back is up to `allow_new_device`.
+        """
+        dev = self.devices.pop(device_id, None)
+        if dev is None:
+            return
+        writer, dev.writer = dev.writer, None
+        dev.connected = False
+        self._fail_pending(dev)
+        if writer is not None:
+            await self._close_writer(writer)
+
     async def async_start(self) -> None:
         """Start the TLS 1.2 mTLS MQTT listener."""
         if self._server is not None:
@@ -684,6 +700,12 @@ class OpenixMqttServer:
             while True:
                 pkt = await read_mqtt_packet(reader, timeout_s=idle_timeout)
                 if pkt is None:
+                    break
+                if (
+                    bound_device is not None
+                    and self.devices.get(bound_device.device_id) is not bound_device
+                ):
+                    # Removed meanwhile: packets that were already received must not be applied
                     break
                 pkt_type, flags, body = pkt
 
@@ -1149,6 +1171,8 @@ class OpenixMqttServer:
         power on -> Manual -> High would publish two intermediate states. Holding them lets
         Home Assistant and HomeKit see a single clean transition to the final state.
         """
+        if self.devices.get(dev.device_id) is not dev:
+            return  # removed while an operation was still running
         if dev.hold_count:
             dev.update_held = True
             return

@@ -1097,3 +1097,50 @@ def test_starting_twice_keeps_the_same_listener_and_reload_swaps_it() -> None:
         assert not server.is_running
 
     asyncio.run(go())
+
+
+# ------------------------------------------------------------------ removing a purifier
+
+
+@scenario()
+async def test_removing_a_connected_purifier_closes_its_session_without_a_last_update(rig: Rig) -> None:
+    link = Link(rig.server)
+    await link.attach()
+    dev = dev_of(rig)
+    rig.updates.clear()
+
+    # Already received, but not yet processed when the purifier is removed
+    link.event("A210", {"A02": "1", "A03": "02", "A04": "03"})
+    await rig.server.async_remove_device(DEV)
+    await asyncio.wait_for(link.task, 2.0)
+
+    assert link.writer.closed and DEV not in rig.server.devices
+    assert not dev.connected and dev.writer is None
+    assert rig.updates == [] and not dev.state.has_status
+
+
+@scenario()
+async def test_removing_a_purifier_ends_its_running_command_without_an_update(rig: Rig) -> None:
+    link = Link(rig.server, simulate=True)
+    await link.attach()
+    link.ignore = {"A03"}
+    dev = dev_of(rig)
+    # Power on is confirmed and its update held back; the mode change then stays unanswered
+    command = asyncio.create_task(rig.server.async_set_auto(DEV))
+    await settle(lambda: dev.update_held and dev.pending is not None and dev.pending.attr_key == "A03")
+    rig.updates.clear()
+
+    await rig.server.async_remove_device(DEV)
+    with pytest.raises(OpenixCommandError):
+        await asyncio.wait_for(command, 2.0)
+    assert rig.updates == []
+
+
+@scenario()
+async def test_removing_an_unknown_or_disconnected_purifier_is_harmless(rig: Rig) -> None:
+    await rig.server.async_remove_device("nobody")
+    link = Link(rig.server)
+    await link.attach()
+    await link.finish()
+    await rig.server.async_remove_device(DEV)
+    assert rig.server.devices == {}

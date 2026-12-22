@@ -2,22 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import ssl
 from typing import Any
 
 import pytest
-from pytest_homeassistant.components.diagnostics import get_diagnostics_for_config_entry
-
+from conftest import async_setup_openix
 from homeassistant.core import HomeAssistant
 from homeassistant.setup import async_setup_component
+from openix_harness import DEVICE_ID, MAC, FakePurifier, Pki, wait_for
+from pytest_homeassistant.components.diagnostics import get_diagnostics_for_config_entry
 
 from custom_components.openix.certs import certificate_fingerprint
 from custom_components.openix.const import STATE_STORAGE_KEY, STATE_STORAGE_VERSION
 from custom_components.openix.hub import OpenixHub
-
-from conftest import async_setup_openix
-from openix_harness import DEVICE_ID, MAC, FakePurifier, Pki, wait_for
 
 
 def _fingerprint(purifier: FakePurifier) -> str:
@@ -139,3 +138,57 @@ async def test_diagnostics_tell_whether_a_purifier_is_pinned_without_the_fingerp
     diag = await get_diagnostics_for_config_entry(hass, hass_client, config_entry)
     assert diag["purifiers"][0]["certificate"] == {"pinned": True, "origin": "paired"}
     assert _fingerprint(purifier) not in json.dumps(diag)
+
+
+async def test_a_removed_purifier_cannot_rejoin_in_the_window_that_issued_its_certificate(
+    hass: HomeAssistant, hub: OpenixHub, purifier: FakePurifier
+) -> None:
+    await hub.async_start_pairing()
+    try:
+        await purifier.provision(hub.auth_port)
+        await purifier.connect()
+        await wait_for(lambda: DEVICE_ID in hub.devices, message="paired")
+        await hub.async_forget_device(DEVICE_ID)
+        await wait_for(lambda: not purifier.connected, message="session closed")
+
+        await purifier.connect(announce=False)
+        await wait_for(lambda: not purifier.connected, message="old certificate refused")
+        assert DEVICE_ID not in hub.devices
+
+        # Paired again in the same window it returns, and the wizard hears about it
+        await purifier.provision(hub.auth_port)
+        await purifier.connect()
+        async with asyncio.timeout(5):
+            assert await hub.async_wait_for_pairing() == DEVICE_ID
+        assert DEVICE_ID in hub.devices
+    finally:
+        await hub.async_stop_pairing()
+
+
+async def test_the_pairing_list_forgets_a_purifier_removed_during_the_window(
+    hass: HomeAssistant, hub: OpenixHub, purifier: FakePurifier
+) -> None:
+    await hub.async_start_pairing()
+    try:
+        await purifier.provision(hub.auth_port)
+        await purifier.connect()
+        await wait_for(lambda: hub.get_pairing_snapshot()["newly_paired"] == [DEVICE_ID])
+        await hub.async_forget_device(DEVICE_ID)
+        assert hub.get_pairing_snapshot()["newly_paired"] == []
+    finally:
+        await hub.async_stop_pairing()
+
+
+async def test_removing_a_purifier_cancels_the_pairing_it_had_started(
+    hass: HomeAssistant, hub: OpenixHub, online
+) -> None:
+    purifier: FakePurifier = await online(A02="1")
+    await hub.async_start_pairing()
+    try:
+        path = f"/auth/register/token/{MAC}"
+        token = (await purifier._auth_get(hub.auth_port, path))["body"]["token"]
+        await hub.async_forget_device(DEVICE_ID)
+        reply = await purifier._auth_get(hub.auth_port, f"/auth/register/auth/{MAC}/{token}")
+        assert reply["headers"]["resultCode"] == "F100"
+    finally:
+        await hub.async_stop_pairing()
