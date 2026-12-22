@@ -81,7 +81,13 @@ SHA-384 where that is not possible. Openix falls short here:
   `_async_commit`). A manually supplied certificate brings its own key, which the automatic modes never
   reuse. The chain has to end at Amazon Root CA 1. The relays and the ACME client expect no particular
   key. If AWS answers a new order with one already completed for an earlier key, the result is refused
-  (`key_mismatch`) and the old pair stays in use.
+  (`key_mismatch`) and the old pair stays in use. After any other failure (timeout, relay error,
+  cancellation, a write that did not reach the disk) the new key is kept in memory, never stored or
+  logged, and the next attempt uses it again, because the CA may have finalized the order for it; it is
+  dropped on a successful save and on `key_mismatch` (`_async_new_server_key`). A save counts only
+  once the storage file read back holds the new pair, because Home Assistant's `Store` logs write
+  errors instead of raising them (`_async_verify_saved`); the file is written with `atomic_writes`
+  (fsync before the rename). The pairing listener reloads the new certificate with the broker.
 - **Local Device CA:** let the broker trust the old and the new CA together, re-pair the purifiers one by
   one, then drop the old one. The code holds a single CA today, so that has to be built first.
 - **Relay identity:** the relay needs to accept both kinds of key first. The request has no algorithm
