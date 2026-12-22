@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import random
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -227,6 +228,63 @@ def test_retries_and_polling_share_one_deadline(pki: TestPKI, clock: VirtualCloc
     assert calls(fake, "order") >= 1
     # The last 2 s poll wait may start just before the deadline, as it always could.
     assert sum(clock.sleeps) <= 25.0 + 2.0
+
+
+def test_order_is_polled_once_even_when_a_slow_retried_finalize_answers_after_the_deadline(
+    pki: TestPKI, clock: VirtualClock, issue: Issue
+) -> None:
+    fake = FakeAcmeServer(pki)
+    fake.processing_polls = 0  # the order is valid on the first poll
+    refuse_finalize(fake, 1)
+
+    @web.middleware
+    async def slow_accepted_finalize(request: web.Request, handler: Any) -> web.StreamResponse:
+        response: web.StreamResponse = await handler(request)
+        if request.path.startswith("/finalize/") and response.status == 200:
+            clock.advance(25.0)  # the accepted retry answers only after the 25 s deadline
+        return response
+
+    fake.app.middlewares.append(slow_accepted_finalize)
+
+    assert run_issue(issue, fake, poll_timeout_s=25.0).hostname == HOST
+    assert calls(fake, "finalize") == 2
+    assert calls(fake, "order") == 1
+
+
+@pytest.mark.parametrize(
+    ("slow_answer_s", "taken"),
+    [(3.3, True), (3.7, False)],
+    ids=["second-wait-ends-at-15.8s", "second-wait-would-end-at-16.2s"],
+)
+def test_second_wait_is_taken_only_if_it_ends_within_16_seconds_of_the_first_answer(
+    pki: TestPKI,
+    clock: VirtualClock,
+    issue: Issue,
+    monkeypatch: pytest.MonkeyPatch,
+    slow_answer_s: float,
+    taken: bool,
+) -> None:
+    monkeypatch.setattr(random, "uniform", lambda low, high: (low + high) / 2)  # every wait is 6.25 s
+    fake = FakeAcmeServer(pki)
+    fake.after_finalize_status = "valid"
+    refusals = 0
+
+    def slow_second_refusal() -> None:
+        nonlocal refusals
+        refusals += 1
+        if refusals == 2:
+            clock.advance(slow_answer_s)
+
+    # The second wait would end 6.25 + slow_answer_s + 6.25 s after the first answer.
+    refuse_finalize(fake, 2, before_reply=slow_second_refusal)
+
+    if taken:
+        assert run_issue(issue, fake).hostname == HOST
+    else:
+        with pytest.raises((CertProvisionError, AcmeError), match=r"finalize failed \(429\)"):
+            run_issue(issue, fake)
+    assert calls(fake, "finalize") == (3 if taken else 2)
+    assert clock.sleeps == ([6.25, 6.25] if taken else [6.25])
 
 
 @pytest.mark.parametrize(
