@@ -33,6 +33,7 @@ sys.path.insert(0, str(ROOT / "custom_components"))
 from openix.provisioning import (  # noqa: E402
     OpenixPairPageView,
     OpenixPairStatusView,
+    mac_tail,
     pair_commands,
     render_pair_ps1,
     render_pair_script,
@@ -1248,6 +1249,33 @@ def test_pair_status_gives_only_the_end_of_the_mac() -> None:
     resp = asyncio.run(OpenixPairStatusView().get(_view_request(_fake_hub(events, []))))
     assert [e["mac_tail"] for e in json.loads(resp.text)["events"]] == ["EEFF", "EE01", ""]
     assert "CC" not in resp.text
+
+
+def test_mac_tail_is_empty_for_anything_but_a_full_mac() -> None:
+    assert mac_tail("aa-bb-cc-dd-ee-ff") == "EEFF"
+    # A device id ends in a setup token, not in the MAC: its end would match no purifier
+    assert mac_tail("A1B2C3D4E5F6_x9") == ""
+    assert mac_tail("A1B2C3D4E5F6X9") == ""
+    assert mac_tail("not a mac") == ""
+    assert mac_tail("AA:BB:CC:DD:EE") == ""
+    assert mac_tail("") == ""
+
+
+@pytest.mark.parametrize("status", [
+    None, {}, {"events": None}, {"events": "x"}, {"events": {"stage": "already_paired"}}, {"events": 3},
+])
+def test_the_helper_reads_no_events_from_a_status_without_an_event_list(status: object) -> None:
+    ns = _load_script_namespace()
+    assert ns["status_events"](status) == []
+    assert ns["refusal_of"](status, MAC, set()) == ""
+
+
+def test_the_helper_skips_event_entries_that_are_not_objects() -> None:
+    ns = _load_script_namespace()
+    good = _event("already_paired")
+    status = {"events": ["already_paired", None, 7, ["stage"], good]}
+    assert ns["status_events"](status) == [good]
+    assert ns["refusal_of"](status, MAC, set()) == "already_paired"
 
 
 def test_pair_page_can_tell_that_a_purifier_is_already_paired() -> None:

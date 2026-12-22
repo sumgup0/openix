@@ -793,6 +793,8 @@ class OpenixOptionsFlow(OptionsFlow):
         self._refused_shown: set[str] = set()  # paired purifiers that asked in that window
         self._pair_again_id: str | None = None  # set while pairing a known purifier again
         self._no_key_shown = False  # the user knows that the window will have no key
+        # Set by the already-paired screen: Re-pair from there offers only the refused purifiers
+        self._pair_again_choices: list[str] | None = None
 
     def _get_hub(self) -> OpenixHub | None:
         return _entry_hub(self.config_entry)
@@ -819,6 +821,8 @@ class OpenixOptionsFlow(OptionsFlow):
     #        |                                                    |            `-> pair_finish
     #        |-- pairing_timed_out (menu: try again / close) <----|
     #        `-- paired_purifier_asked (menu; its window may still be open) <--'
+    #            (paired_purifier_cannot_pair_again instead when none of them can be re-paired;
+    #             Re-pair from there offers only the purifiers that asked)
     #
     #   pair_again (choose one; skipped if there is only one) -> wait_pair_again (progress)
     #        ^                                                      |-> pairing_timed_out
@@ -848,6 +852,7 @@ class OpenixOptionsFlow(OptionsFlow):
     ) -> ConfigFlowResult:
         """Open (or extend) the pairing window and show progress until a purifier pairs."""
         self._pair_again_id = None
+        self._pair_again_choices = None
         failed = await self._async_open_window("pair_purifier")
         if failed is not None:
             return failed
@@ -863,18 +868,26 @@ class OpenixOptionsFlow(OptionsFlow):
     async def async_step_pair_again(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Choose the purifier to pair again. Nothing to choose when there is only one."""
+        """Choose the purifier to pair again. Nothing to choose when there is only one.
+
+        From the already-paired screen only the refused purifiers are offered, so the shortcut
+        never takes another one.
+        """
         hub = self._get_hub()
         if hub is None:
             return self.async_abort(reason="hub_not_running")
         device_ids = hub.pair_again_ids()
+        if self._pair_again_choices is not None:
+            device_ids = [one for one in device_ids if one in self._pair_again_choices]
         if not device_ids:
             return self.async_abort(reason="nothing_to_pair_again")
         if user_input is not None:
             self._pair_again_id = str(user_input["purifier"])
+            self._pair_again_choices = None
             return await self.async_step_wait_pair_again()
         if len(device_ids) == 1:
             self._pair_again_id = device_ids[0]
+            self._pair_again_choices = None
             return await self.async_step_wait_pair_again()
 
         labels = {device_id: self._purifier_label(device_id) for device_id in device_ids}
@@ -1089,18 +1102,37 @@ class OpenixOptionsFlow(OptionsFlow):
         each purifier interrupts the wait only once per window.
         """
         hub = self._get_hub()
-        refused = hub.refused_known if hub is not None else {}
+        refused = dict(hub.refused_known) if hub is not None else {}
         self._refused_shown.update(refused)
+        re_pairable = hub.pair_again_ids() if hub is not None else []
+        self._pair_again_choices = [one for one in refused if one in re_pairable]
+        placeholders = {
+            "purifiers": ", ".join(
+                f"{self._purifier_label(device_id)} at {address}"
+                for device_id, address in refused.items()
+            )
+        }
+        if not self._pair_again_choices:
+            # Re-pair would be refused: it could not be given the same id again
+            return self.async_show_menu(
+                step_id="paired_purifier_cannot_pair_again",
+                menu_options=["pair_purifier", "pair_finish"],
+                description_placeholders=placeholders,
+            )
         return self.async_show_menu(
             step_id="paired_purifier_asked",
             menu_options=["pair_again", "pair_purifier", "pair_finish"],
-            description_placeholders={
-                "purifiers": ", ".join(
-                    f"{self._purifier_label(device_id)} at {address}"
-                    for device_id, address in refused.items()
-                )
-            },
+            description_placeholders=placeholders,
         )
+
+    async def async_step_paired_purifier_cannot_pair_again(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """The already-paired screen when none of the purifiers that asked can be re-paired.
+
+        Home Assistant needs a step for every step id it shows; the screen is built above.
+        """
+        return await self.async_step_paired_purifier_asked(user_input)
 
     async def async_step_pairing_timed_out(
         self, user_input: dict[str, Any] | None = None
@@ -1112,7 +1144,8 @@ class OpenixOptionsFlow(OptionsFlow):
                 menu_options=["pair_again", "pair_finish"],
             )
         hub = self._get_hub()
-        if hub is not None and hub.refused_known:
+        # Only a refusal not shown yet: one the user saw must not hide that the window closed
+        if hub is not None and hub.refused_known.keys() - self._refused_shown:
             return await self.async_step_paired_purifier_asked()
         return self.async_show_menu(
             step_id="pairing_timed_out",

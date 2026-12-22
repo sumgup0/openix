@@ -67,11 +67,14 @@ class Refusal(NamedTuple):
     """Why a purifier may not have a certificate now.
 
     `stage` is a short fixed id: the pairing helpers choose their message by it. `reason` ends
-    a sentence in the pairing log.
+    a sentence in the pairing log. `report_mac` False keeps the MAC out of the event, so the
+    status JSON gives no `mac_tail` for it: anyone on the network can ask for a made-up MAC
+    with the tail of a real purifier, and its helper would take the refusal for its own.
     """
 
     stage: str
     reason: str
+    report_mac: bool = True
 
 
 def _printable(text: str, limit: int = 80) -> str:
@@ -310,10 +313,13 @@ class OpenixAuthServer:
         refusal = self._may_issue(mac_upper, peer_ip) if self._may_issue is not None else None
         if refusal is None:
             return False
+        meta: dict[str, Any] = {"stage": refusal.stage, "ip": peer_ip}
+        if refusal.report_mac:
+            meta["mac"] = mac_upper
         self._emit(
             "warning",
             f"Purifier {_format_mac(mac_upper)} ({peer_ip}) was not given a certificate: {refusal.reason}.",
-            {"stage": refusal.stage, "mac": mac_upper, "ip": peer_ip},
+            meta,
         )
         return True
 
