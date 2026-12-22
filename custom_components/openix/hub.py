@@ -23,7 +23,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
 
-from .auth_server import OpenixAuthServer, Refusal
+from .auth_server import WINDOW_KEY_LEN, OpenixAuthServer, Refusal, new_window_key
 from .certs import (
     CertStatus,
     OpenixCertStore,
@@ -36,6 +36,7 @@ from .const import (
     CERT_CHECK_INTERVAL_S,
     CERT_RETRY_INTERVAL_S,
     DEFAULT_AUTH_PORT,
+    MAX_AUTH_URL_LEN,
     DEFAULT_MQTT_HOST,
     DEFAULT_MQTT_PORT,
     DEFAULT_PAIRING_TIMEOUT_S,
@@ -420,6 +421,20 @@ class OpenixHub:
     def pairing_active(self) -> bool:
         return self.auth_server.is_running
 
+    @property
+    def window_key(self) -> str | None:
+        """The key a purifier must have in its /auth address, or None without a window or a key.
+
+        Only for a logged-in administrator (the wizard, the response of the action). Never put
+        it into `auth_url`, the snapshot, a log line or anything else served without a login.
+        """
+        return self.auth_server.window_key if self.pairing_active else None
+
+    @property
+    def window_key_fits(self) -> bool:
+        """Whether the hostname and port leave room for a key in the /auth address."""
+        return len(self.auth_url) + 1 + WINDOW_KEY_LEN <= MAX_AUTH_URL_LEN
+
     def is_open_window(self, window: object) -> bool:
         """Whether the window `async_start_pairing` returned is still the one that is open."""
         return self.pairing_active and self._pairing_window is window
@@ -777,13 +792,21 @@ class OpenixHub:
         ]
 
     async def async_start_pairing(
-        self, timeout_s: int = DEFAULT_PAIRING_TIMEOUT_S, *, pair_again_id: str | None = None
+        self,
+        timeout_s: int = DEFAULT_PAIRING_TIMEOUT_S,
+        *,
+        pair_again_id: str | None = None,
+        with_key: bool = True,
     ) -> object:
         """Open (or extend) a temporary local HTTPS /auth window.
 
         By default it is for new purifiers. With `pair_again_id` it serves only that known
         purifier. Such a window is never extended or reused: whatever is open is closed first,
         so nothing issued or paired for one purpose counts for the other.
+
+        Every fresh window gets a new key (see `window_key`), unless the caller has no way to
+        pass it on (`with_key=False`) or the address has no room for it. An open window never
+        loses its key, and one without a key is replaced, not extended, when a key is wanted.
 
         Returns a marker for this window (the same one when it was extended), so that whoever
         opened it does not close a later one: see `is_open_window`.
@@ -795,7 +818,10 @@ class OpenixHub:
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="cannot_pair_again"
             )
-        if self.pairing_active and (pair_again_id or self._pair_again_id):
+        needs_key = with_key and self.window_key_fits
+        if self.pairing_active and (
+            pair_again_id or self._pair_again_id or (needs_key and self.window_key is None)
+        ):
             await self.async_stop_pairing()
         self._pair_again_id = pair_again_id
         if not self.pairing_active:
@@ -807,6 +833,9 @@ class OpenixHub:
             self.refused_known.clear()
             self._contested_now.clear()
             self._pairing_known_ids = set(self.devices)
+            self.auth_server.window_key = new_window_key() if needs_key else None
+            if not needs_key:
+                self._warn_no_window_key(with_key)
         window = self._pairing_window
         if self._pairing_timeout_task is not None:
             self._pairing_timeout_task.cancel()
@@ -829,6 +858,19 @@ class OpenixHub:
 
         self._pairing_timeout_task = asyncio.create_task(_auto_close())
         return window
+
+    def _warn_no_window_key(self, wanted: bool) -> None:
+        reason = (
+            "the hub's hostname is too long for one"
+            if wanted
+            else "openix.start_pairing was called without asking for its response"
+        )
+        message = (
+            f"This pairing window is open without a pairing key, because {reason}. Any device "
+            "on your network that asks before the purifier does can get its certificate."
+        )
+        _LOGGER.warning(message)
+        self._record_pairing_event("warning", message)
 
     async def async_stop_pairing(self) -> None:
         """Close the temporary local HTTPS /auth listener."""
@@ -879,6 +921,7 @@ class OpenixHub:
             "broker_host": self.cert_store.broker_host,
             "mqtt_port": self.mqtt_port,
             "auth_url": self.auth_url,
+            "window_key_required": self.window_key is not None,
             "newly_paired": list(self._newly_paired_ids),
             "connected_devices": [
                 d.mac_hint or d.device_id for d in self.devices.values() if d.connected

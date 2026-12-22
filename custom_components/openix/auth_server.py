@@ -5,6 +5,9 @@ the exact two-step HTTPS exchange that WFM60-SFP201 executes after SoftAP DP0400
   1. GET /auth/register/token/{MAC_UPPER}         -> S100 + 10-char one-time token
   2. GET /auth/register/auth/{MAC_UPPER}/{TOKEN}  -> S100 + freshly minted deviceCert + PKCS#1 privateKey
 
+In a window with a key, /auth is followed by /{KEY} in both. The purifier takes that from the
+address the pairing helper gives it; a request without the key gets a 404.
+
 Never contacts Winix cloud servers. Every key is minted locally against Home
 Assistant's own 25-year Openix Local Device CA.
 """
@@ -31,8 +34,17 @@ _LOGGER = logging.getLogger(__name__)
 
 _TOKEN_PATH_RE = re.compile(r"^/auth/register/token/([0-9A-Fa-f]{12})/?$")
 _AUTH_PATH_RE = re.compile(r"^/auth/register/auth/([0-9A-Fa-f]{12})/([A-Za-z0-9_-]{4,64})/?$")
+# An address with a key: the segment between /auth and the path the purifier appends
+_KEYED_PATH_RE = re.compile(r"^/auth/([^/]*)(/register/.*)$")
+# Whatever stands where a key belongs, also one from an earlier window
+_KEY_SEGMENT_RE = re.compile(r"^(/+auth/+)(?!register(?:/|$))[^/]+")
 _TOKEN_ALPHABET = string.ascii_uppercase + string.digits
 _TOKEN_TTL_S = 300.0
+_WINDOW_KEY_ALPHABET = string.ascii_letters + string.digits
+# 62**16 is about 95 bits, for a secret that can only be guessed online and only while a pairing
+# window is open. A C545 accepts at most about 63 characters for the whole /auth address (measured
+# 2026-12-21: 63 works, 71 does not); 16 leaves room for the relay's hostname with any port.
+WINDOW_KEY_LEN = 16
 _MAX_PENDING_TOKENS = 64  # LAN noise must not be able to grow the token table without bound
 
 # Half of the broker's limits (sizing reasons are at `BROKER_LIMITS`). Pairing is one unit at a
@@ -43,6 +55,11 @@ _MAX_PENDING_TOKENS = 64  # LAN noise must not be able to grow the token table w
 AUTH_LIMITS = ListenerLimits(
     connections=32, connections_per_host=16, handshakes=16, handshakes_per_host=8
 )
+
+
+def new_window_key() -> str:
+    """A fresh one-time key for a pairing window."""
+    return "".join(secrets.choice(_WINDOW_KEY_ALPHABET) for _ in range(WINDOW_KEY_LEN))
 
 
 class Refusal(NamedTuple):
@@ -123,6 +140,10 @@ class OpenixAuthServer:
         # Asked with the MAC for the token it must get, or None for a random one. The purifier
         # builds its device id from the token, so a known one has to get its old token again.
         self._token_for = token_for
+        # The key every request must carry in its path (/auth/<key>/register/...), or None when
+        # this window has none. Set before `async_start`, and not cleared by `async_stop`: a
+        # request still being handled must not find a server that asks for nothing.
+        self.window_key: str | None = None
         self._server: asyncio.AbstractServer | None = None
         self._tokens: dict[str, tuple[str, float]] = {}  # mac_upper -> (token, expires_at)
         self._active_writers: set[asyncio.StreamWriter] = set()
@@ -294,8 +315,55 @@ class OpenixAuthServer:
         )
         return True
 
+    def _masked(self, path: str) -> str:
+        """A request path that may be logged and shown on the page anyone can open."""
+        if self.window_key:
+            path = path.replace(self.window_key, "[key]")
+        return _KEY_SEGMENT_RE.sub(r"\1[key]", path)
+
+    def _not_found(self, path: str, peer_ip: str) -> bytes:
+        safe_path = _printable(self._masked(path))
+        self._emit(
+            "warning",
+            f"Unexpected pairing path '{safe_path}' from {peer_ip}.",
+            {"stage": "unknown_path", "path": safe_path, "ip": peer_ip},
+        )
+        return _http_json_response(404, "Not Found", {"error": "not found"})
+
+    def _without_key(self, path: str, key: str, peer_ip: str) -> str | None:
+        """The path with the window's key taken out, or None when it does not carry that key.
+
+        A refusal is logged per kind of request: whether a purifier keeps the key in its second
+        request is only known from the log.
+        """
+        keyed = _KEYED_PATH_RE.match(path)
+        supplied, plain = (keyed.group(1), "/auth" + keyed.group(2)) if keyed else ("", path)
+        # As bytes: compare_digest refuses text that is not ASCII
+        if secrets.compare_digest(supplied.encode(), key.encode()):
+            return plain
+        token, cert = _TOKEN_PATH_RE.match(plain), _AUTH_PATH_RE.match(plain)
+        asked = token or cert
+        if asked is None:
+            self._not_found(path, peer_ip)
+            return None
+        mac_upper = asked.group(1).upper()
+        self._emit(
+            "warning",
+            f"Purifier {_format_mac(mac_upper)} ({peer_ip}) asked for a "
+            f"{'setup token' if token else 'certificate'} "
+            f"{'with a wrong' if keyed else 'without the'} pairing key: refused.",
+            {"stage": "window_key", "mac": mac_upper, "ip": peer_ip},
+        )
+        return None
+
     async def _route_request(self, path: str, peer_ip: str) -> bytes:
         now = time.monotonic()
+        with_key = ""
+        if self.window_key is not None:
+            plain = self._without_key(path, self.window_key, peer_ip)
+            if plain is None:
+                return _http_json_response(404, "Not Found", {"error": "not found"})
+            path, with_key = plain, " with the pairing key"
 
         # Request #1: GET /auth/register/token/{MAC_UPPER}
         m_tok = _TOKEN_PATH_RE.match(path)
@@ -316,7 +384,7 @@ class OpenixAuthServer:
                 self._remember_token(mac_upper, token, now)
             self._emit(
                 "info",
-                f"Purifier {_format_mac(mac_upper)} ({peer_ip}) requested setup token — issued.",
+                f"Purifier {_format_mac(mac_upper)} ({peer_ip}) requested setup token{with_key} — issued.",
                 {"stage": "token", "mac": mac_upper, "ip": peer_ip},
             )
             return _http_json_response(
@@ -370,18 +438,12 @@ class OpenixAuthServer:
             resp_bytes = _http_json_response(200, "OK", payload)
             self._emit(
                 "info",
-                f"Purifier {_format_mac(mac_upper)} ({peer_ip}) received local 25-year mTLS certificate ({len(resp_bytes)} B) — waiting for MQTT connection...",
+                f"Purifier {_format_mac(mac_upper)} ({peer_ip}) received local 25-year mTLS certificate ({len(resp_bytes)} B), requested{with_key or ' without a pairing key'} — waiting for MQTT connection...",
                 {"stage": "cert_issued", "mac": mac_upper, "ip": peer_ip},
             )
             return resp_bytes
 
-        safe_path = _printable(path)
-        self._emit(
-            "warning",
-            f"Unexpected pairing path '{safe_path}' from {peer_ip}.",
-            {"stage": "unknown_path", "path": safe_path, "ip": peer_ip},
-        )
-        return _http_json_response(404, "Not Found", {"error": "not found"})
+        return self._not_found(path, peer_ip)
 
     @staticmethod
     async def _close_writer(writer: asyncio.StreamWriter) -> None:

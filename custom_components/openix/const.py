@@ -33,6 +33,9 @@ DEFAULT_RELAY_URL = "https://openix.15ch.uk"
 DEFAULT_MQTT_HOST = "0.0.0.0"
 DEFAULT_MQTT_PORT = 8894
 DEFAULT_AUTH_PORT = 443
+# The longest /auth address a C545 was seen to accept in DP0200 (2026-12-21, wifi_ver 7596).
+# With 71 characters it stopped answering; the lengths in between were not tried.
+MAX_AUTH_URL_LEN = 63
 DEFAULT_PAIRING_TIMEOUT_S = 600
 DEFAULT_HANDSHAKE_TIMEOUT_S = 45.0
 DEFAULT_CLIENT_IDLE_TIMEOUT_S = 180.0
