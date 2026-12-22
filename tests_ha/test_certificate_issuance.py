@@ -160,8 +160,8 @@ async def test_a_removed_purifier_cannot_rejoin_in_the_window_that_issued_its_ce
         await purifier.provision(hub.auth_port)
         await purifier.connect()
         async with asyncio.timeout(5):
-            assert await hub.async_wait_for_pairing() == DEVICE_ID
-        assert DEVICE_ID in hub.devices
+            assert await hub.async_wait_for_pairing() == purifier.device_id
+        assert list(hub.devices) == [purifier.device_id]  # a new purifier, so a new id
     finally:
         await hub.async_stop_pairing()
 

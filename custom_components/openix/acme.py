@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
+import random
 import re
 import time
 from typing import Any
@@ -457,6 +458,30 @@ def _build_eab(
     return {"protected": prot_b64, "payload": pay_b64, "signature": b64u(mac)}
 
 
+# AWS documents 0.2 FinalizeOrder requests per second (limits page read 2026-12-22), so two orders
+# within seconds of each other can collide on a shared relay. Such a finalize is retried on the same
+# order at most twice, and only while the wait ends within FINALIZE_RETRY_WINDOW_S of the first
+# answer: the last retry then starts with at least 9 s of the shortest polling deadline (the Worker's
+# 25 s) left, which has to cover both its own answer and signing.
+# Keep in step with relay/acme_client.py and relay/worker/src/index.js.
+FINALIZE_MAX_RETRIES = 2
+FINALIZE_RETRY_WINDOW_S = 16.0
+FINALIZE_RETRY_DEFAULT_S = 5.0
+_ACME_RATE_LIMITED = b"urn:ietf:params:acme:error:rateLimited"
+_SANE_RETRY_AFTER_RE = re.compile(r"[1-9]|10")  # whole seconds
+
+
+def _is_rate_limited(status: int, body: bytes) -> bool:
+    return status == 429 or (status >= 400 and _ACME_RATE_LIMITED in body)
+
+
+def _finalize_retry_delay(headers: dict[str, str]) -> float:
+    """Seconds to wait: Retry-After if it is 1 to 10 whole seconds, else the default, plus jitter."""
+    value = next((v.strip() for k, v in headers.items() if k.lower() == "retry-after"), "")
+    base = float(value) if _SANE_RETRY_AFTER_RE.fullmatch(value) else FINALIZE_RETRY_DEFAULT_S
+    return base + random.uniform(0.5, 2.0)
+
+
 class AwsAcmeClient:
     """Minimal async RFC 8555 ACMEv2 client for Bring-Your-Own AWS ACM Public ACME."""
 
@@ -643,6 +668,8 @@ class AwsAcmeClient:
                 error_code="acme_order_failed",
             )
 
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + poll_timeout_s
         if order.get("status") == "ready":
             finalize_url = order.get("finalize")
             if not finalize_url:
@@ -651,7 +678,19 @@ class AwsAcmeClient:
                 )
             csr = build_rsa_csr(server_key, host)
             csr_der = csr.public_bytes(serialization.Encoding.DER)
-            f_status, _, f_raw = await self._post(finalize_url, {"csr": b64u(csr_der)})
+            finalize_payload = {"csr": b64u(csr_der)}
+            f_status, f_headers, f_raw = await self._post(finalize_url, finalize_payload)
+            # Retries and polling share the one deadline, counted from the first answer.
+            first_answer = loop.time()
+            deadline = first_answer + poll_timeout_s
+            for _ in range(FINALIZE_MAX_RETRIES):
+                if not _is_rate_limited(f_status, f_raw):
+                    break
+                delay = _finalize_retry_delay(f_headers)
+                if loop.time() + delay > first_answer + FINALIZE_RETRY_WINDOW_S:
+                    break
+                await asyncio.sleep(delay)
+                f_status, f_headers, f_raw = await self._post(finalize_url, finalize_payload)
             if f_status not in (200, 201):
                 raise CertProvisionError(
                     f"AWS ACME finalize failed ({f_status}): {f_raw.decode('utf-8', 'replace')[:350]}",
@@ -665,9 +704,8 @@ class AwsAcmeClient:
                     error_code="acme_order_failed",
                 ) from err
 
-        deadline = asyncio.get_running_loop().time() + poll_timeout_s
         while order.get("status") in ("pending", "processing", "ready"):
-            if asyncio.get_running_loop().time() > deadline:
+            if loop.time() > deadline:
                 raise CertProvisionError(
                     f"Timed out waiting for AWS ACME to sign certificate for {host}.",
                     error_code="acme_timeout",

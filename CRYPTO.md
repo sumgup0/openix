@@ -17,7 +17,7 @@ why it is still so.
 | Purifier certificate and key | RSA-2048, signed with SHA-256, valid 25 years, key sent as PKCS#1 | `certs.py:mint_purifier_credentials` | Firmware needs an RSA key in PKCS#1; other key types were never tried |
 | Openix Local Device CA | RSA-2048, SHA-256, valid 25 years | `certs.py:_generate_local_device_ca` | Openix (R2) |
 | Which certificate a purifier may use | SHA-384 fingerprint of the certificate | `certs.py:certificate_fingerprint`, `issuance.py` | Openix |
-| One-time token at `/auth` | 10 random characters from Python's `secrets`, valid 5 minutes | `auth_server.py` | Length and format follow Winix's server |
+| One-time token at `/auth` | 10 random characters from Python's `secrets`, valid 5 minutes; a purifier being re-paired gets those of its last pairing, which are part of its device id | `auth_server.py` | Length and format follow Winix's server |
 | Wi-Fi setup over the purifier's hotspot | AES-128-ECB, key derived from the MAC and 4 random bytes that are sent in the clear | `provisioning.py` (own AES code in the Python helper, .NET in the PowerShell one), `tools/softap_provision.py` | Firmware |
 
 Two consequences worth knowing:

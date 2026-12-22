@@ -592,6 +592,123 @@ await withFetch(
   }
 );
 
+// 29. A finalize that AWS rate limits is retried on the same order, inside the 25 s signing window
+{
+  const RATE_LIMITED = "urn:ietf:params:acme:error:rateLimited";
+
+  /** Run fn with every timer firing at once and moving Date.now() instead; returns the waits. */
+  const withVirtualClock = async (fn) => {
+    const real = { setTimeout: globalThis.setTimeout, now: Date.now };
+    const waits = [];
+    const clock = { offset: 0 };
+    Date.now = () => real.now() + clock.offset;
+    globalThis.setTimeout = (cb, ms = 0, ...args) => {
+      if (ms < 1000) return real.setTimeout(cb, ms, ...args);
+      waits.push(ms);
+      clock.offset += ms;
+      return real.setTimeout(cb, 0, ...args);
+    };
+    try {
+      await fn(clock);
+    } finally {
+      globalThis.setTimeout = real.setTimeout;
+      Date.now = real.now;
+    }
+    return waits;
+  };
+
+  /** acmeOk, except that the first `times` finalize calls are refused. */
+  const refusing = (log, times, { status = 429, type = RATE_LIMITED, headers = {}, onRefuse = () => {} } = {}) => {
+    const ok = acmeOk(log);
+    let left = times;
+    return async (url, init) => {
+      const normal = await ok(url, init);
+      if (!url.endsWith("/fin") || left-- <= 0) return normal;
+      onRefuse();
+      return new Response(JSON.stringify({ type }), { status, headers: { "Replay-Nonce": "n", ...headers } });
+    };
+  };
+  const issue = (fetchStub) => issueViaAcme(ISSUE_ENV, fixtures.expected_host, new Uint8Array(1), fetchStub);
+  const count = (log, path) => log.filter((l) => l === `POST https://acme.example/${path}`).length;
+
+  for (const refusal of [{}, { type: "about:blank" }, { status: 403 }]) {
+    const log = [];
+    const waits = await withVirtualClock(async () => {
+      assert.equal((await issue(refusing(log, 1, refusal))).hostname, fixtures.expected_host);
+    });
+    assert.equal(count(log, "fin"), 2);
+    assert.equal(count(log, "order"), 1, "the same order is finalized again");
+    assert.equal(waits.length, 1);
+    assert.ok(waits[0] > 5000 && waits[0] <= 7000, `waited ${waits[0]} ms`);
+  }
+
+  // Retry-After is honoured from 1 to 10 whole seconds; anything else means the default wait
+  for (const [value, min] of [["9", 9000], ["0", 5000], ["-3", 5000], ["1.5", 5000], ["soon", 5000], ["11", 5000], ["3600", 5000]]) {
+    const waits = await withVirtualClock(() => issue(refusing([], 1, { headers: { "Retry-After": value } })));
+    assert.equal(waits.length, 1);
+    assert.ok(waits[0] > min && waits[0] <= min + 2000, `Retry-After ${value}: waited ${waits[0]} ms`);
+  }
+
+  // A lasting limit fails with the usual error after two retries, or sooner when the next wait
+  // (or slow answers) would leave too little of the window for signing
+  const slow = (clock) => ({ onRefuse: () => (clock.offset += 9000) });
+  for (const [refusal, attempts] of [
+    [() => ({}), 3],
+    [() => ({ headers: { "Retry-After": "1" } }), 3], // the window has room for more: the cap decides
+    [() => ({ headers: { "Retry-After": "10" } }), 2],
+    [slow, 2],
+  ]) {
+    const log = [];
+    await withVirtualClock((clock) =>
+      assert.rejects(() => issue(refusing(log, 99, refusal(clock))), /ACME finalize failed \(429\).*rateLimited/)
+    );
+    assert.equal(count(log, "fin"), attempts);
+  }
+
+  // Other errors are not retried, even with a Retry-After
+  for (const status of [403, 500, 503]) {
+    const log = [];
+    const refusal = { status, type: "urn:ietf:params:acme:error:serverInternal", headers: { "Retry-After": "2" } };
+    const waits = await withVirtualClock(() =>
+      assert.rejects(() => issue(refusing(log, 1, refusal)), new RegExp(`ACME finalize failed \\(${status}\\)`))
+    );
+    assert.equal(count(log, "fin"), 1);
+    assert.deepEqual(waits, []);
+  }
+
+  // Retries and polling share the one 25 s deadline
+  {
+    const limited = refusing([], 2);
+    const processing = () => new Response('{"status":"processing"}', { headers: { "Replay-Nonce": "n" } });
+    const stub = async (url, init) => {
+      if (url.endsWith("/order/1")) return processing();
+      const resp = await limited(url, init);
+      return url.endsWith("/fin") && resp.ok ? processing() : resp;
+    };
+    const waits = await withVirtualClock(() => assert.rejects(() => issue(stub), /Timed out/));
+    const total = waits.reduce((a, b) => a + b, 0);
+    assert.ok(waits.length > 3, "the order was polled after the retries");
+    assert.ok(total <= 25000 + 1500, `waited ${total} ms in all`);
+  }
+
+  // A retried request still spends one unit of each allowance
+  {
+    const log = [];
+    const ns = new FakeDurableObjectNamespace();
+    await withVirtualClock(() =>
+      withFetch(refusing(log, 2), async () => {
+        const res = await worker.fetch(issueRequest(fixtures.good, "203.0.113.150"), { ...ISSUE_ENV, OPENIX_RATE_DO: ns });
+        assert.equal(res.status, 200);
+      })
+    );
+    assert.equal(count(log, "fin"), 3);
+    const counters = Object.fromEntries(ns.object().state.storage.map);
+    assert.equal(counters.global, 1);
+    const installs = Object.entries(counters).filter(([k]) => k.startsWith("install:"));
+    assert.deepEqual(installs.map(([, n]) => n), [1]);
+  }
+}
+
 // 25. The optional access key gate still admits the right key and refuses others
 {
   const env = { OPENIX_BASE_DOMAIN: "ox.15ch.uk", OPENIX_ACCESS_KEY: "correct horse" };
@@ -701,4 +818,4 @@ await assert.rejects(
   /SAN must contain only|must match/
 );
 
-console.log("[OK] All 28 Cloudflare Worker relay crypto, CSR, body-cap, ACME timeout, rate-limit and install-id tests passed!");
+console.log("[OK] All 29 Cloudflare Worker relay crypto, CSR, body-cap, ACME timeout, finalize-retry, rate-limit and install-id tests passed!");

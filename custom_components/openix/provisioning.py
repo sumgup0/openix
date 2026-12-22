@@ -137,7 +137,7 @@ Works on macOS, Windows, Linux, and Android Termux.
 
 Steps:
   1. Run:  python3 openix_pair.py
-  2. Hold the Wi-Fi button on your Winix C545 for 3 seconds until it blinks.
+  2. Hold the Wi-Fi button on your Winix C545 for 3 seconds, even if its light already blinks.
   3. Join the "WINIX SMART" Wi-Fi network on this computer. The script waits for it.
 """
 
@@ -500,13 +500,13 @@ def connect_softap(args):
             if not patient or time.monotonic() >= deadline:
                 print(f"\\n[ERROR] Could not reach purifier at {{args.host}}:{{args.port}} ({{err}}).")
                 print("  -> Make sure your computer is joined to the 'WINIX SMART' Wi-Fi network")
-                print("     (hold the purifier's Wi-Fi button 3 seconds until it blinks, then join it).")
+                print("     (hold the purifier's Wi-Fi button 3 seconds, even if its light already blinks, then join it).")
                 print("  -> If two purifiers are blinking, switch the other one off: only one hotspot can be joined at a time.")
                 print("  -> Turn off mobile data / VPN if your computer routes traffic away from Wi-Fi.")
                 return None
             if not announced:
                 announced = True
-                print("      1) Hold the purifier's Wi-Fi button for 3 seconds until its light blinks.")
+                print("      1) Hold the purifier's Wi-Fi button for 3 seconds, even if its light already blinks.")
                 print("      2) On this computer, join the Wi-Fi network whose name starts with 'WINIX SMART'.")
                 print("      Waiting for it (this continues by itself; press Ctrl-C to cancel)...")
             elif time.monotonic() - last_note >= 30:
@@ -613,16 +613,19 @@ def finish_pairing(args, baseline, mac, seen):
                     count = 0
                 if count > (baseline or 0):
                     print("\\n[DONE] Your purifier is connected to Home Assistant.")
-                    print("       Go back to the Home Assistant screen to name it.\\n")
+                    print("       Go back to the Home Assistant screen to finish.\\n")
                     return
                 refusal = refusal_of(status, mac, seen) or refusal
                 if refusal in ("already_paired", "other_purifier"):
                     if refusal == "already_paired":
                         print("\\n[NOTE] This purifier is already paired, so Home Assistant did not pair it as a new one.")
+                        print("       It is offline now. Do this right away, while it is still asking:")
+                        print("       In Home Assistant, choose Re-pair a Purifier (also under Configure) and pick this one.")
                     else:
                         print("\\n[NOTE] The pairing window in Home Assistant is open for a different purifier.")
-                    print("       In Home Assistant, open Configure -> Re-pair a Purifier and choose this one.")
-                    print("       If it does not connect within a minute after that, run this helper again.\\n")
+                        print("       In Home Assistant, open Configure -> Pair a New Purifier if this one is new, or")
+                        print("       Re-pair a Purifier if it is already there.")
+                    print("       If its light still blinks 2 minutes after that, run this helper again.\\n")
                     return
                 if status.get("active") is False:
                     window_closed = True
@@ -799,7 +802,7 @@ def main():
         return 1
     except socket.timeout:
         print("\\n[ERROR] The purifier stopped answering.")
-        print("  -> Hold its Wi-Fi button 3 seconds until it blinks, re-join 'WINIX SMART', and run this helper again.")
+        print("  -> Hold its Wi-Fi button 3 seconds, even if its light already blinks, re-join 'WINIX SMART', and run this helper again.")
         return 1
     except OSError as err:
         print(f"\\n[ERROR] Lost contact with the purifier ({{err}}).")
@@ -818,7 +821,7 @@ if __name__ == "__main__":
 _PS1_TEMPLATE = r'''# Openix Guided Winix C545 Pairer for Windows (zero installs - built-in PowerShell/.NET)
 # Steps:
 #   1. Run:  powershell -ExecutionPolicy Bypass -File .\openix_pair.ps1
-#   2. Hold the Wi-Fi button on your Winix C545 for 3 seconds until it blinks.
+#   2. Hold the Wi-Fi button on your Winix C545 for 3 seconds, even if its light already blinks.
 #   3. Join the "WINIX SMART" Wi-Fi network on this PC. The script waits for it.
 
 param(
@@ -1060,13 +1063,13 @@ function Connect-SoftAp {
         if ((-not $patient) -or [DateTime]::UtcNow -ge $deadline) {
             Write-Host "`n[ERROR] Could not reach purifier at $SoftApHost`:$SoftApPort ($why)." -ForegroundColor Red
             Write-Host "  -> Make sure this Windows PC is connected to the 'WINIX SMART' Wi-Fi network"
-            Write-Host "     (hold the purifier's Wi-Fi button 3 seconds until it blinks, then join it)."
+            Write-Host "     (hold the purifier's Wi-Fi button 3 seconds, even if its light already blinks, then join it)."
             Write-Host "  -> If two purifiers are blinking, switch the other one off: only one hotspot can be joined at a time."
             return $null
         }
         if (-not $announced) {
             $announced = $true
-            Write-Host "      1) Hold the purifier's Wi-Fi button for 3 seconds until its light blinks."
+            Write-Host "      1) Hold the purifier's Wi-Fi button for 3 seconds, even if its light already blinks."
             Write-Host "      2) On this PC, join the Wi-Fi network whose name starts with 'WINIX SMART'."
             Write-Host "      Waiting for it (this continues by itself; press Ctrl-C to cancel)..."
         } elseif (([DateTime]::UtcNow - $lastNote).TotalSeconds -ge 30) {
@@ -1121,7 +1124,7 @@ function Finish-Pairing([int]$baseline, [string]$mac, [string[]]$seen) {
             $reached = $true
             if ((Get-PairCount $st) -gt $baseline) {
                 Write-Host "`n[DONE] Your purifier is connected to Home Assistant." -ForegroundColor Green
-                Write-Host "       Go back to the Home Assistant screen to name it.`n"
+                Write-Host "       Go back to the Home Assistant screen to finish.`n"
                 return
             }
             $now = Get-PairRefusal $st $mac $seen
@@ -1129,11 +1132,14 @@ function Finish-Pairing([int]$baseline, [string]$mac, [string[]]$seen) {
             if ($refusal -eq 'already_paired' -or $refusal -eq 'other_purifier') {
                 if ($refusal -eq 'already_paired') {
                     Write-Host "`n[NOTE] This purifier is already paired, so Home Assistant did not pair it as a new one."
+                    Write-Host "       It is offline now. Do this right away, while it is still asking:"
+                    Write-Host "       In Home Assistant, choose Re-pair a Purifier (also under Configure) and pick this one."
                 } else {
                     Write-Host "`n[NOTE] The pairing window in Home Assistant is open for a different purifier."
+                    Write-Host "       In Home Assistant, open Configure -> Pair a New Purifier if this one is new, or"
+                    Write-Host "       Re-pair a Purifier if it is already there."
                 }
-                Write-Host "       In Home Assistant, open Configure -> Re-pair a Purifier and choose this one."
-                Write-Host "       If it does not connect within a minute after that, run this helper again.`n"
+                Write-Host "       If its light still blinks 2 minutes after that, run this helper again.`n"
                 return
             }
             if ($st.PSObject.Properties['active'] -and $st.active -eq $false) { $closed = $true; break }
@@ -1359,7 +1365,7 @@ try {
 } catch {
     Write-Host "`n[ERROR] $($_.Exception.Message)" -ForegroundColor Red
     if ($_.Exception -is [System.IO.IOException]) {
-        Write-Host "  -> Hold the purifier's Wi-Fi button 3 seconds until it blinks, re-join 'WINIX SMART', and run this helper again."
+        Write-Host "  -> Hold the purifier's Wi-Fi button 3 seconds, even if its light already blinks, re-join 'WINIX SMART', and run this helper again."
     }
     exit 1
 } finally {
@@ -1623,7 +1629,7 @@ class OpenixPairPageView(HomeAssistantView):
     <pre id="cmd-win">{html.escape(win_cmd)}</pre>
     <h2>2. Follow what the command says</h2>
     <ol>
-      <li>Hold the purifier's <strong>Wi-Fi</strong> button for 3 seconds, until its light blinks.</li>
+      <li>Hold the purifier's <strong>Wi-Fi</strong> button for 3 seconds, even if its light already blinks.</li>
       <li>On your computer, join the Wi-Fi network whose name starts with <code>WINIX SMART</code>.</li>
       <li>Pick your home Wi-Fi (press Enter if it is the one offered) and type its password.</li>
     </ol>
@@ -1633,15 +1639,15 @@ class OpenixPairPageView(HomeAssistantView):
     <h2>Progress</h2>
     <div id="c-cert" class="check">The purifier asked Home Assistant for its certificate</div>
     <div id="c-conn" class="check">The purifier is connected</div>
-    <p id="refused-note" class="sub" style="display:none">A purifier that is already paired asked for a new pairing. If you just ran the helper for it, choose Configure, then <strong>Re-pair a Purifier</strong> in Home Assistant.</p>
-    <p id="done-note" class="sub" style="display:none">All done. Go back to Home Assistant to name your purifier.</p>
+    <p id="refused-note" class="sub" style="display:none">A purifier that is already paired asked for a new pairing and was refused. If you just ran the helper for it, it is offline now: choose <strong>Re-pair a Purifier</strong> in Home Assistant (also under Configure) right away. If its light still blinks after 2 minutes, run the helper again.</p>
+    <p id="done-note" class="sub" style="display:none">All done. Go back to Home Assistant to finish.</p>
     <div id="devices" class="meta"></div>
   </div>
 
   <div class="card">
     <h2>Stuck?</h2>
     <ul>
-      <li>No blinking light: hold the purifier's Wi-Fi button for 3 seconds.</li>
+      <li>No <code>WINIX SMART</code> network: hold the purifier's Wi-Fi button for 3 seconds, even if its light already blinks.</li>
       <li>The command cannot find the purifier: join the <code>WINIX SMART</code> network first, and turn off any VPN.</li>
       <li>The light keeps blinking after the command says done: check that your router points <code>{broker_host}</code> at Home Assistant.</li>
     </ul>

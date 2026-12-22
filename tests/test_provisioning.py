@@ -1083,7 +1083,39 @@ def test_the_helper_says_at_once_that_a_known_purifier_needs_the_re_pair_choice(
     out = _helper_output(kind, tmp_path, ha, "60")
     assert time.monotonic() - started < 40
     assert said in out and "Re-pair a Purifier" in out
+    # Refused by a window for another purifier, this one may also be new
+    assert ("Pair a New Purifier" in out) == (stage == "other_purifier")
     assert "Check:" not in out and "[DONE]" not in out
+    # Seen on a C545: it keeps asking for two minutes; after that only the helper brings it back
+    assert "still blinks 2 minutes after that, run this helper again" in out
+    assert ("offline" in out) == (stage == "already_paired")
+
+
+@pytest.mark.parametrize("kind", _HELPERS)
+def test_the_helper_does_not_ask_for_a_name_because_a_re_paired_purifier_has_one(
+    tmp_path: Path, kind: str
+) -> None:
+    out = _helper_output(kind, tmp_path, FakeHomeAssistant([0, 1]), "30")
+    assert "[DONE]" in out and "Home Assistant screen" in out
+    assert "to name it" not in out
+
+
+def test_everything_that_mentions_the_wifi_button_covers_a_light_that_already_blinks() -> None:
+    """A refused purifier blinks all the time, so "until it blinks" says nothing to its owner."""
+    import asyncio
+
+    page = asyncio.run(OpenixPairPageView().get(_page_request(_fake_hub([], [])))).text
+    strings = json.loads((ROOT / "custom_components/openix/strings.json").read_text(encoding="utf-8"))
+    texts = {
+        "py": render_pair_script(broker_host=BROKER, auth_url=AUTH, mqtt_port=PORT),
+        "ps1": render_pair_ps1(broker_host=BROKER, auth_url=AUTH, mqtt_port=PORT),
+        "page": page,
+        "wizard": strings["options"]["progress"]["wait_for_purifier"],
+        "wizard, re-pair": strings["options"]["progress"]["wait_for_purifier_again"],
+    }
+    for name, text in texts.items():
+        assert "even if its light already blinks" in text, name
+        assert not re.search(r"until (it|its light) blinks", text), name
 
 
 @pytest.mark.parametrize("kind", _HELPERS)
@@ -1123,3 +1155,5 @@ def test_pair_page_can_tell_that_a_purifier_is_already_paired() -> None:
     page = asyncio.run(OpenixPairPageView().get(_view_request(_fake_hub([], [])))).text
     assert 'id="refused-note"' in page and "Re-pair a Purifier" in page
     assert 'stages.has("already_paired")' in page
+    assert "still blinks after 2 minutes, run the helper again" in page
+    assert "to name your purifier" not in page  # a re-paired one has its name already
