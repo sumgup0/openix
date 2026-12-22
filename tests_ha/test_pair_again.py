@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
@@ -11,7 +12,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from openix_harness import DEVICE_ID, MAC, FakePurifier, Pki, wait_for
 
-from custom_components.openix import async_remove_config_entry_device, hub as hub_module
+from custom_components.openix import async_remove_config_entry_device, hub as hub_module, issuance
 from custom_components.openix.const import STATE_STORAGE_KEY
 from custom_components.openix.hub import OpenixHub
 
@@ -188,6 +189,20 @@ async def test_a_purifier_that_switches_after_the_window_closed_can_still_use_it
     assert _record(hass_storage)["cert"]["fp"] == offered
 
 
+async def test_a_new_certificate_left_unused_past_its_lifetime_is_refused(
+    hass: HomeAssistant, hub: OpenixHub, paired: FakePurifier, monkeypatch
+) -> None:
+    await hub.async_start_pairing(pair_again_id=DEVICE_ID)
+    await paired.provision(hub.auth_port)
+    await hub.async_stop_pairing()
+    later = datetime.now(timezone.utc) + timedelta(minutes=11)  # the lifetime is ten minutes
+    monkeypatch.setattr(issuance, "_utc_now", lambda: later)
+    await paired.drop()
+    await paired.connect(announce=False)
+    await wait_for(lambda: not paired.connected, message="refused")
+    assert not hub.devices[DEVICE_ID].connected
+
+
 async def test_a_re_pair_window_does_not_add_a_second_purifier_with_the_same_mac(
     hass: HomeAssistant, hub: OpenixHub, paired: FakePurifier, pki: Pki, ports
 ) -> None:
@@ -314,6 +329,21 @@ async def test_deleting_a_purifier_forgets_every_id_it_has(
     assert await async_remove_config_entry_device(hass, config_entry, device)
     assert not hub.devices
     assert hass_storage[STATE_STORAGE_KEY]["data"]["devices"] == {}
+
+
+async def test_the_unused_id_of_a_purifier_with_two_ids_accepts_no_certificate(
+    hass: HomeAssistant, hub: OpenixHub, with_two_ids: FakePurifier, pki: Pki, ports
+) -> None:
+    # Only the id in use has a certificate on record; the other one has none to compare with
+    assert hub.certificate_pin(LATER_ID) is not None and hub.certificate_pin(DEVICE_ID) is None
+    copy = FakePurifier(pki, ports[0], device_id=DEVICE_ID)  # an old certificate for this MAC
+    try:
+        await copy.connect(announce=False)
+        await wait_for(lambda: not copy.connected, message="refused")
+    finally:
+        await copy.close()
+    assert not hub.devices[DEVICE_ID].connected and hub.certificate_pin(DEVICE_ID) is None
+    assert with_two_ids.connected
 
 
 async def test_of_two_ids_the_connected_one_counts_then_the_recorded_one_then_the_later_one(

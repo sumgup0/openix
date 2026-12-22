@@ -540,6 +540,20 @@ def test_a_refused_mac_gets_neither_a_token_nor_a_certificate() -> None:
     asyncio.run(go())
 
 
+def test_a_refusal_names_the_mac_only_when_the_hub_says_it_belongs_to_a_purifier() -> None:
+    async def go() -> None:
+        refusal: list[Refusal] = [Refusal("other_purifier", "not this one", report_mac=False)]
+        srv, events, _certs = make_server(may_issue=lambda _mac, _ip: refusal[0])
+        await exchange(srv, get(f"/auth/register/token/{MAC}"))
+        refusal[0] = Refusal("other_purifier", "not this one")
+        await exchange(srv, get(f"/auth/register/token/{MAC}"))
+        metas = [meta or {} for _level, _message, meta in events.items]
+        assert [meta.get("stage") for meta in metas] == ["other_purifier", "other_purifier"]
+        assert "mac" not in metas[0] and metas[1]["mac"] == MAC
+
+    asyncio.run(go())
+
+
 def test_a_second_request_during_key_generation_is_refused() -> None:
     async def go() -> None:
         first: dict[str, str] = {}

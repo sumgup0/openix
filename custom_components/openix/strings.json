@@ -240,6 +240,14 @@
           "pair_finish": "Close"
         }
       },
+      "paired_purifier_cannot_pair_again": {
+        "title": "This purifier is already paired",
+        "description": "A purifier you already have asked for a new pairing: **{purifiers}**. It was refused, because Pair a New is only for purifiers Home Assistant does not know yet.\n\nIf you just ran the helper for it: this purifier cannot be paired again, because Openix has no MAC address for it or cannot give it the same id again. Delete it and pair it as a new purifier.\n\nIf you did not, ignore this: nothing was given out, and you can go on waiting for a new purifier.",
+        "menu_options": {
+          "pair_purifier": "Wait for a new purifier",
+          "pair_finish": "Close"
+        }
+      },
       "pairing_timed_out": {
         "title": "No purifier connected",
         "description": "The pairing window closed before the purifier connected. A purifier that was paired before stays paired.",
@@ -447,7 +455,7 @@
     },
     "pairing_second_address": {
       "title": "Two devices asked to be the same purifier",
-      "description": "While the pairing window was open, two network addresses asked for a certificate for the same purifier (MAC address ending in: {purifiers}). Openix gave one only to the first. This can be the purifier itself after it got a new address, or another device on your network pretending to be it.\n\nCheck that the purifier reacts when you change something in Home Assistant. If it does, you can ignore this message. If it does not, open Configure on the Openix integration and choose Re-pair a Purifier; if you had only just added it, delete it and pair it as a new purifier instead. This message goes away once the purifier is paired without a second device asking, when you delete it, or when Home Assistant restarts."
+      "description": "While the pairing window was open, two network addresses asked for a certificate for the same purifier (MAC address ending in: {purifiers}). Openix gave one only to the first. This can be the purifier itself after it got a new address, or another device on your network pretending to be it.\n\nCheck that the purifier reacts when you change something in Home Assistant. If it does, you can ignore this message. If it does not, open Configure on the Openix integration and choose Re-pair a Purifier; if you had only just added it, delete it and pair it as a new purifier instead. This message goes away once the purifier is paired without a second device asking, when you delete it, when a new pairing window opens and that address never became a purifier, or when Home Assistant restarts."
     }
   },
   "services": {

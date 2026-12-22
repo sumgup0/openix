@@ -339,6 +339,68 @@ async def test_unbound_idle_session_just_closes(rig: Rig, monkeypatch: pytest.Mo
     assert link.writer.closed and not rig.server.devices and not rig.updates
 
 
+def test_a_session_has_thirty_seconds_after_connack_to_bind_a_purifier() -> None:
+    assert mqtt_mod.UNBOUND_SESSION_TIMEOUT_S == 30.0
+
+
+async def _keep_pinging(link: Link) -> None:
+    """Stay alive the way a client may: PINGREQ well inside its keepalive, but never subscribe."""
+    while not link.task.done():
+        link.send(b"\xc0\x00")
+        await asyncio.sleep(0.02)
+
+
+@scenario()
+async def test_a_session_that_never_binds_a_purifier_is_closed_even_while_it_pings(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # It holds a valid device certificate, so it could otherwise fill the connection caps
+    monkeypatch.setattr(mqtt_mod, "UNBOUND_SESSION_TIMEOUT_S", 0.2)
+    link = Link(rig.server)
+    await link.connect()
+    pinger = asyncio.create_task(_keep_pinging(link))
+    try:
+        await asyncio.wait_for(asyncio.shield(link.task), 2.0)
+    finally:
+        pinger.cancel()
+    assert link.writer.closed and not rig.server.devices and not rig.updates
+
+
+@scenario()
+async def test_a_silent_session_that_never_binds_is_closed_before_its_idle_timeout(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mqtt_mod, "UNBOUND_SESSION_TIMEOUT_S", 0.2)
+    link = Link(rig.server)
+    await link.connect()  # an idle timeout of 150 s
+    await asyncio.wait_for(asyncio.shield(link.task), 2.0)
+    assert link.writer.closed
+
+
+@scenario()
+async def test_a_bound_session_outlives_the_time_given_for_binding(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mqtt_mod, "UNBOUND_SESSION_TIMEOUT_S", 0.1)
+    link = Link(rig.server)
+    await link.attach()
+    pinger = asyncio.create_task(_keep_pinging(link))
+    await asyncio.sleep(0.4)
+    pinger.cancel()
+    assert not link.task.done() and dev_of(rig).connected
+    await sync(link)
+
+
+@scenario()
+async def test_a_session_bound_by_a_report_outlives_the_time_given_for_binding(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mqtt_mod, "UNBOUND_SESSION_TIMEOUT_S", 0.1)
+    link = Link(rig.server)
+    await link.connect()
+    link.event("A100", None)
+    await asyncio.sleep(0.3)
+    assert not link.task.done() and dev_of(rig).connected
+
+
 @scenario()
 async def test_socket_error_ends_the_session_and_marks_the_device_offline(rig: Rig) -> None:
     link = Link(rig.server)
@@ -1098,6 +1160,26 @@ def test_starting_twice_keeps_the_same_listener_and_reload_swaps_it() -> None:
         assert not server.is_running
 
     asyncio.run(go())
+
+
+@scenario()
+async def test_a_superseded_session_applies_nothing_it_receives_before_its_socket_is_closed(rig: Rig) -> None:
+    first = Link(rig.server)
+    await first.attach()
+    first.writer.reader = None  # a real TLS close takes a while: packets can still come in
+    second = Link(rig.server)
+    await second.attach()
+    dev = dev_of(rig)
+    assert dev.writer is second.writer and first.writer.closed
+    rig.updates.clear()
+
+    first.event("A210", {"A02": "1", "A03": "02", "A04": "03"})
+    await settle(lambda: first.task.done() or dev.state.has_status)
+
+    assert not dev.state.has_status and rig.updates == []
+    await asyncio.wait_for(first.task, 2.0)
+    assert dev.writer is second.writer and dev.connected
+    await sync(second)
 
 
 # ------------------------------------------------------------------ removing a purifier
