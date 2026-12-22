@@ -76,6 +76,7 @@ _COMMAND_ERROR_KEYS = {
     "not_confirmed": "command_not_confirmed",
     "unknown_device": "unknown_device",
     "unsupported_brightness": "unsupported_brightness",
+    "unsupported_speed": "unsupported_speed",
 }
 
 # Shape of one purifier's entry in the state store; entries without it are version 1. The store's

@@ -884,6 +884,107 @@ def test_mac_command_runs_nothing_and_leaves_nothing_when_the_download_fails(tmp
     assert (tmp_dir / "openix_pair.py").read_text(encoding="utf-8") == "print('PRE-CREATED FILE')\n"
 
 
+def test_windows_command_creates_a_unique_file_and_never_reuses_an_existing_one() -> None:
+    _mac, win = pair_commands("http://ha.local:8123")
+    assert win.isascii() and "\n" not in win
+    assert "openix_pair.ps1" not in win  # the fixed name anyone could prepare in advance
+    assert "[guid]::NewGuid()" in win
+    # Without -Force, New-Item fails on a name that is already taken.
+    assert "New-Item $f -ItemType File" in win and "-Force" not in win
+
+
+_WINDOWS_SHELLS = [
+    pytest.param(name, marks=pytest.mark.skipif(
+        os.name != "nt" or shutil.which(name) is None, reason=f"{name} on Windows not available"))
+    for name in ("powershell", "pwsh")
+]
+
+
+def _run_windows_command(
+    tmp_path: Path, shell: str, helper: str | None, *, before: str = "", after: str = "", guid: str | None = None
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """Run the Windows one-liner in a real PowerShell against a local server; returns the result and its TEMP.
+
+    `helper` is the script the server hands out (None: it answers 500). `guid` pins the random part.
+    """
+    tmp_dir = tmp_path / "tmp dir"
+    tmp_dir.mkdir()
+    # The fixed name the command used to write to, pre-created by someone else.
+    (tmp_dir / "openix_pair.ps1").write_text("Write-Output 'PRE-CREATED FILE'", encoding="ascii")
+    if guid is not None:
+        (tmp_dir / f"openix_pair.{guid}.ps1").write_text("Write-Output 'PLANTED FILE'", encoding="ascii")
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            body = b"Write-Output 'ERROR BODY RAN'" if helper is None else helper.encode("ascii")
+            self.send_response(500 if helper is None else 200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args: object) -> None:
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            _mac, win = pair_commands(f"http://127.0.0.1:{server.server_port}")
+            if guid is not None:
+                assert win.count("[guid]::NewGuid()") == 1
+                win = win.replace("[guid]::NewGuid()", f"'{guid}'")
+            res = subprocess.run(
+                [shell, "-NoProfile", "-Command", f"{before}{win}{after}"], input="typed\n",
+                capture_output=True, text=True, timeout=90,
+                env={**os.environ, "TEMP": str(tmp_dir), "TMP": str(tmp_dir)},
+            )
+        finally:
+            server.shutdown()
+    return res, tmp_dir
+
+
+def _windows_temp_files(tmp_dir: Path) -> list[str]:
+    """The helper files left in TEMP (PowerShell puts files of its own there too)."""
+    return sorted(p.name for p in tmp_dir.glob("openix_pair*"))
+
+
+@pytest.mark.parametrize("shell", _WINDOWS_SHELLS)
+def test_windows_command_runs_the_helper_from_a_unique_file_and_removes_it(tmp_path: Path, shell: str) -> None:
+    helper = "Write-Output $PSCommandPath; Write-Output ('got ' + [Console]::In.ReadLine())"
+    res, tmp_dir = _run_windows_command(
+        tmp_path, shell, helper, before="$f='mine'; ", after='; "f=$f eap=$ErrorActionPreference"')
+    assert res.returncode == 0, res.stdout + res.stderr
+    path, typed, session = res.stdout.splitlines()
+    assert Path(path).parent == tmp_dir
+    assert re.fullmatch(r"openix_pair\.[0-9a-f-]{36}\.ps1", Path(path).name), path
+    assert typed == "got typed"  # the keyboard still reaches the helper
+    assert session == "f=mine eap=Continue"  # nothing leaks into the user's session
+    assert _windows_temp_files(tmp_dir) == ["openix_pair.ps1"]
+    assert "PRE-CREATED" in (tmp_dir / "openix_pair.ps1").read_text(encoding="ascii")
+
+
+@pytest.mark.parametrize("shell", _WINDOWS_SHELLS)
+def test_windows_command_keeps_the_status_of_a_failed_helper_and_removes_the_file(tmp_path: Path, shell: str) -> None:
+    res, tmp_dir = _run_windows_command(tmp_path, shell, "exit 3", after='; "$? $LASTEXITCODE"')
+    assert res.stdout == "False 3\n", res.stdout + res.stderr
+    assert _windows_temp_files(tmp_dir) == ["openix_pair.ps1"]
+
+
+@pytest.mark.parametrize("shell", _WINDOWS_SHELLS)
+def test_windows_command_runs_nothing_and_leaves_nothing_when_the_download_fails(tmp_path: Path, shell: str) -> None:
+    res, tmp_dir = _run_windows_command(tmp_path, shell, None)
+    assert res.returncode != 0
+    assert res.stdout == "" and res.stderr != ""
+    assert _windows_temp_files(tmp_dir) == ["openix_pair.ps1"]
+
+
+@pytest.mark.parametrize("shell", _WINDOWS_SHELLS)
+def test_windows_command_neither_runs_nor_touches_a_file_that_already_has_its_name(tmp_path: Path, shell: str) -> None:
+    res, tmp_dir = _run_windows_command(tmp_path, shell, "Write-Output 'HELPER RAN'", guid="taken")
+    assert res.returncode != 0
+    assert res.stdout == ""
+    assert "PLANTED" in (tmp_dir / "openix_pair.taken.ps1").read_text(encoding="ascii")
+
+
 def _fake_hub(events: list[dict], newly: list[str]):
     return SimpleNamespace(
         pairing_active=True,
