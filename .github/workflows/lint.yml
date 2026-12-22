@@ -24,12 +24,13 @@ jobs:
         with:
           python-version: "3.14"
 
+      # Pinned: a new ruff release can add findings or change the formatting.
       - name: Install ruff
-        run: python3 -m pip install ruff
+        run: python3 -m pip install ruff==0.17.8
 
-      # Report only for now: the tree had about 300 findings under ruff.toml when
-      # this was added (2026-12-21) and has never been formatted. Drop
-      # continue-on-error, and add a format check, once those are cleared.
+      # Report only for now: the tree had 265 findings under ruff.toml on 2026-12-22
+      # and has never been formatted. Drop continue-on-error, and add a format check,
+      # once those are cleared.
       - name: Lint
         continue-on-error: true
-        run: python3 -m ruff check custom_components/ relay/ tests/ tests_ha/
+        run: python3 -m ruff check custom_components/ relay/ tests/ tests_ha/ tools/
