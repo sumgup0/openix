@@ -220,6 +220,32 @@ async def test_one_certificate_cannot_create_two_purifiers(
     assert list(hub.devices) == [DEVICE_ID]
 
 
+@pytest.mark.parametrize(
+    ("device_id", "accepted"),
+    [
+        (f"{MAC}_FORGED0001", False),  # names another MAC than the certificate does
+        ("a1b2c3d4e5f6_LOWER00001", True),  # the certificate's MAC, in lower case
+        ("plainname", True),  # not MAC-shaped: nothing to compare
+    ],
+)
+async def test_a_new_purifier_id_that_starts_with_a_mac_must_name_the_certificates_mac(
+    hass: HomeAssistant, hub: OpenixHub, pki: Pki, ports, device_id: str, accepted: bool
+) -> None:
+    unit = FakePurifier(pki, ports[0], mac="A1B2C3D4E5F6", device_id=device_id)
+    await hub.async_start_pairing()
+    try:
+        await unit.provision(hub.auth_port)
+        await unit.connect(announce=False)
+        if accepted:
+            await wait_for(lambda: device_id in hub.devices)
+        else:
+            await wait_for(lambda: not unit.connected, message="refused")
+    finally:
+        await unit.close()
+        await hub.async_stop_pairing()
+    assert (device_id in hub.devices) is accepted
+
+
 async def test_an_unused_certificate_stops_working_once_the_purifier_is_seen_on_its_old_one(
     hass: HomeAssistant, hub: OpenixHub, online, intruder: FakePurifier, monkeypatch
 ) -> None:

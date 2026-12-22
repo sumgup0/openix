@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import hashlib
 import ssl
 
 import pytest
 from openix.certs import certificate_fingerprint, mint_purifier_credentials
-from openix.issuance import CertificateLedger, CertificatePin
+from openix.issuance import OFFER_LIFETIME_S, CertificateLedger, CertificatePin
 
 MAC = "AABBCC112233"
 OTHER_MAC = "112233445566"
@@ -265,6 +266,103 @@ def test_forgetting_a_purifier_drops_the_certificates_offered_to_it() -> None:
     assert ledger.saved_next(DEV) == []
 
 
+# ------------------------------------------------------------------ how long an offer lasts
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc)
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    def advance(self, **delta: float) -> None:
+        self.now += timedelta(**delta)
+
+
+def test_an_offer_lasts_ten_minutes() -> None:
+    assert OFFER_LIFETIME_S == 600
+
+
+def test_an_offer_is_accepted_only_within_its_lifetime_of_being_issued() -> None:
+    clock = Clock()
+    ledger = CertificateLedger(clock=clock)
+    ledger.load_pin(DEV, pin_dict("old"))
+    ledger.add_next(DEV, fp("new"), NOW)
+    clock.advance(seconds=OFFER_LIFETIME_S - 1)
+    assert ledger.accepts(DEV, MAC, fp("new"))
+    clock.advance(seconds=2)
+    assert not ledger.accepts(DEV, MAC, fp("new"))
+    assert not ledger.bind(DEV, MAC, fp("new"), NOW)
+    assert ledger.pin(DEV).fingerprint == fp("old") and ledger.saved_next(DEV) == []
+
+
+def test_the_lifetime_also_holds_for_a_certificate_issued_in_the_window_for_that_purifier() -> None:
+    clock = Clock()
+    ledger = CertificateLedger(clock=clock)
+    ledger.load_pin(DEV, pin_dict("old"))
+    ledger.start_window(DEV)
+    ledger.record_issued(MAC, fp("new"))
+    ledger.add_next(DEV, fp("new"), NOW)
+    clock.advance(seconds=OFFER_LIFETIME_S + 1)
+    assert not ledger.accepts(DEV, MAC, fp("new"))
+
+
+def test_a_saved_offer_keeps_its_issue_time_and_still_reads_as_a_pin() -> None:
+    clock = Clock()
+    ledger = CertificateLedger(clock=clock)
+    ledger.add_next(DEV, fp("a"), NOW)
+    (saved,) = ledger.saved_next(DEV)
+    assert saved == {**pin_dict("a"), "issued": "2026-12-22T10:00:00+00:00"}
+    # An older release reads offers as pins and ignores the extra field
+    assert CertificatePin.from_dict(saved) == CertificatePin(fingerprint=fp("a"), origin="paired", at=NOW)
+
+    clock.advance(seconds=OFFER_LIFETIME_S - 1)
+    restarted = CertificateLedger(clock=clock)
+    restarted.load_pin(DEV, pin_dict("old"))
+    restarted.load_next(DEV, [saved])
+    assert restarted.accepts(DEV, MAC, fp("a"))
+    clock.advance(seconds=2)
+    assert not restarted.accepts(DEV, MAC, fp("a"))
+
+
+def test_an_expired_stored_offer_is_dropped_at_load() -> None:
+    clock = Clock()
+    ledger = CertificateLedger(clock=clock)
+    ledger.load_pin(DEV, pin_dict("old"))
+    ledger.load_next(DEV, [pin_dict("a", issued="2026-12-22T09:49:59+00:00")])
+    assert ledger.saved_next(DEV) == [] and not ledger.accepts(DEV, MAC, fp("a"))
+
+
+@pytest.mark.parametrize("issued", [None, "not a time", 7, "2026-12-22T10:30:00+00:00"])
+def test_a_stored_offer_without_a_usable_issue_time_counts_as_issued_when_it_was_loaded(
+    issued: object,
+) -> None:
+    # Also one from the future: the clock may have been wrong when it was saved
+    clock = Clock()
+    raw = pin_dict("a") if issued is None else pin_dict("a", issued=issued)
+    ledger = CertificateLedger(clock=clock)
+    ledger.load_pin(DEV, pin_dict("old"))
+    ledger.load_next(DEV, [raw])
+    clock.advance(seconds=OFFER_LIFETIME_S - 1)
+    assert ledger.accepts(DEV, MAC, fp("a"))
+    assert ledger.saved_next(DEV)[0]["issued"] == "2026-12-22T10:00:00+00:00"
+    clock.advance(seconds=2)
+    assert not ledger.accepts(DEV, MAC, fp("a"))
+
+
+def test_expired_offers_are_dropped_when_a_new_window_opens() -> None:
+    clock = Clock()
+    ledger = CertificateLedger(clock=clock)
+    ledger.add_next(DEV, fp("old offer"), NOW)
+    clock.advance(seconds=OFFER_LIFETIME_S + 1)
+    ledger.add_next("AABBCC112233_other", fp("fresh offer"), NOW)
+    assert ledger.start_window()
+    assert ledger.saved_next(DEV) == [] and DEV not in ledger._next
+    assert [entry["fp"] for entry in ledger.saved_next("AABBCC112233_other")] == [fp("fresh offer")]
+    assert not ledger.start_window()  # nothing left to drop
+
+
 # ------------------------------------------------------------------ who asked first
 
 
@@ -302,6 +400,21 @@ def test_a_purifier_without_a_record_accepts_one_but_an_unreadable_record_accept
     assert not ledger.accepts(DEV, MAC, fp("any"))
     ledger.record_issued(MAC, fp("new"))
     assert ledger.accepts(DEV, MAC, fp("new"))
+
+
+def test_a_certificate_from_a_re_pair_window_counts_only_for_the_id_the_window_is_for() -> None:
+    # A purifier paired twice under an older version has two ids with the same MAC
+    stale, in_use = "AABBCC112233_STALE00001", "AABBCC112233_INUSE00001"
+    ledger = CertificateLedger()
+    ledger.load_pin(stale, pin_dict("stale"))
+    ledger.load_pin(in_use, pin_dict("in use"))
+    ledger.start_window(in_use)
+    ledger.record_issued(MAC, fp("new"))
+    ledger.add_next(in_use, fp("new"), NOW)
+    assert not ledger.accepts(stale, MAC, fp("new"))
+    assert not ledger.bind(stale, MAC, fp("new"), NOW)
+    assert ledger.pin(stale).fingerprint == fp("stale")
+    assert ledger.accepts(in_use, MAC, fp("new"))
 
 
 def test_a_certificate_that_could_not_be_read_is_never_accepted() -> None:
