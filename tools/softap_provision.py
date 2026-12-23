@@ -322,7 +322,7 @@ def _expand_key_128(key: bytes) -> list[list[int]]:
         if i % 4 == 0:
             temp = [_SBOX[temp[1]] ^ _RCON[i // 4], _SBOX[temp[2]], _SBOX[temp[3]], _SBOX[temp[0]]]
         words.append([words[i - 4][j] ^ temp[j] for j in range(4)])
-    return [sum(words[r * 4 : (r + 1) * 4], []) for r in range(11)]
+    return [[b for word in words[r * 4 : (r + 1) * 4] for b in word] for r in range(11)]
 
 
 def _aes_encrypt_block(block: bytes, rk: list[list[int]]) -> bytes:
@@ -749,12 +749,13 @@ def main() -> int:
         best_rssi = -999
         for ap_item in scan["aps"]:
             print(
-                f"     ch={ap_item['channel']:2d} rssi={ap_item['rssi']:4d} sec={ap_item['sec_type']} bssid={ap_item['bssid']} ssid={ap_item['ssid']!r}"
+                f"     ch={ap_item['channel']:2d} rssi={ap_item['rssi']:4d} sec={ap_item['sec_type']} "
+                f"bssid={ap_item['bssid']} ssid={ap_item['ssid']!r}"
             )
-            if args.ssid and ap_item["ssid"] == args.ssid and not args.bssid:
-                if ap_item["rssi"] > best_rssi:
-                    best_rssi = ap_item["rssi"]
-                    matched_bssid = ap_item["bssid"]
+            wanted = args.ssid and ap_item["ssid"] == args.ssid and not args.bssid
+            if wanted and ap_item["rssi"] > best_rssi:
+                best_rssi = ap_item["rssi"]
+                matched_bssid = ap_item["bssid"]
 
         if args.scan_only or not args.ssid:
             print("[*] Done (stopped before DP0400).")
@@ -785,7 +786,7 @@ if __name__ == "__main__":
     try:
         raise SystemExit(main())
     except KeyboardInterrupt:
-        raise SystemExit(130)
+        raise SystemExit(130) from None
     except (OSError, EOFError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
-        raise SystemExit(1)
+        raise SystemExit(1) from None

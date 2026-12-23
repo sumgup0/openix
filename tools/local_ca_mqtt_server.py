@@ -259,7 +259,8 @@ def handle_mqtt_client(
                 cid_len = struct.unpack("!H", body[pos : pos + 2])[0]
                 client_id = body[pos + 2 : pos + 2 + cid_len].decode("utf-8", "replace")
                 print(
-                    f"[{ts}] [MQTT] CONNECT proto={proto} lvl={level} flags=0x{cflags:02x} keepalive={keepalive} client_id={client_id!r}",
+                    f"[{ts}] [MQTT] CONNECT proto={proto} lvl={level} flags=0x{cflags:02x} "
+                    f"keepalive={keepalive} client_id={client_id!r}",
                     flush=True,
                 )
                 ssock.sendall(b"\x20\x02\x00\x00")

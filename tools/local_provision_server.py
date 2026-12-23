@@ -26,6 +26,7 @@ import struct
 import subprocess
 import threading
 import time
+from pathlib import Path
 
 
 def ts() -> str:
@@ -438,7 +439,7 @@ def main() -> int:
     ap.add_argument(
         "--dns", action="append", default=["us.api.winix-iot.com", "aw8th5c7y0s10-ats.iot.us-east-1.amazonaws.com"]
     )
-    ap.add_argument("--cert-dir", default=os.path.join(os.path.expanduser("~"), ".openix-lab", "provision"))
+    ap.add_argument("--cert-dir", default=Path.home() / ".openix-lab" / "provision")
     ap.add_argument("--http-port", type=int, default=18080)
     ap.add_argument("--https-port", type=int, default=18443)
     ap.add_argument("--mqtts-port", type=int, default=18883)
@@ -446,9 +447,9 @@ def main() -> int:
     args = ap.parse_args()
 
     ca_crt, srv_crt, srv_key, cli_crt, cli_key = ensure_certs(args.cert_dir, args.ip, args.dns)
-    ca_bytes = open(ca_crt, "rb").read()
-    cli_crt_text = open(cli_crt).read()
-    cli_key_text = open(cli_key).read()
+    ca_bytes = Path(ca_crt).read_bytes()
+    cli_crt_text = Path(cli_crt).read_text()
+    cli_key_text = Path(cli_key).read_text()
     tls_ctx = make_tls_ctx(ca_crt, srv_crt, srv_key)
 
     threads = [
