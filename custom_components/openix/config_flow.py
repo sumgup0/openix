@@ -355,7 +355,7 @@ class OpenixConfigFlow(ConfigFlow, domain=DOMAIN):
                     err_key, detail = _format_cert_error(err)
                     errors["base"] = err_key
                     _LOGGER.warning("Openix Quick Setup relay failed: %s", err)
-                except Exception as err:  # noqa: BLE001
+                except Exception as err:
                     errors["base"] = "cert_error"
                     detail = str(err)
                     _LOGGER.exception("Unexpected error during Openix relay setup")
@@ -414,7 +414,7 @@ class OpenixConfigFlow(ConfigFlow, domain=DOMAIN):
                     err_key, detail = _format_cert_error(err)
                     errors["base"] = err_key
                     _LOGGER.warning("Openix AWS ACME setup failed for %s: %s", host, err)
-                except Exception as err:  # noqa: BLE001
+                except Exception as err:
                     errors["base"] = "cert_error"
                     detail = str(err)
                     _LOGGER.exception("Unexpected error during Openix AWS ACME setup")
@@ -471,7 +471,7 @@ class OpenixConfigFlow(ConfigFlow, domain=DOMAIN):
                     err_key, detail = _format_cert_error(err)
                     errors["base"] = err_key
                     _LOGGER.warning("Openix manual certificate check failed for %s: %s", host, err)
-                except Exception as err:  # noqa: BLE001
+                except Exception as err:
                     errors["base"] = "cert_error"
                     detail = str(err)
                     _LOGGER.exception("Unexpected error during Openix manual cert setup")
@@ -671,7 +671,7 @@ class OpenixConfigFlow(ConfigFlow, domain=DOMAIN):
             except CertProvisionError as err:
                 err_key, detail = _format_cert_error(err)
                 errors["base"] = err_key
-            except Exception as err:  # noqa: BLE001
+            except Exception as err:
                 errors["base"] = "cert_error"
                 detail = str(err)
                 _LOGGER.exception("Unexpected error switching Openix to relay mode")
@@ -712,7 +712,7 @@ class OpenixConfigFlow(ConfigFlow, domain=DOMAIN):
             except CertProvisionError as err:
                 err_key, detail = _format_cert_error(err)
                 errors["base"] = err_key
-            except Exception as err:  # noqa: BLE001
+            except Exception as err:
                 errors["base"] = "cert_error"
                 detail = str(err)
                 _LOGGER.exception("Unexpected error switching Openix to AWS ACME mode")
@@ -756,7 +756,7 @@ class OpenixConfigFlow(ConfigFlow, domain=DOMAIN):
             except CertProvisionError as err:
                 err_key, detail = _format_cert_error(err)
                 errors["base"] = err_key
-            except Exception as err:  # noqa: BLE001
+            except Exception as err:
                 errors["base"] = "cert_error"
                 detail = str(err)
                 _LOGGER.exception("Unexpected error switching Openix to manual cert mode")
@@ -991,7 +991,7 @@ class OpenixOptionsFlow(OptionsFlow):
                     self._refused_shown.clear()
             except OSError as err:
                 error, error_detail = "auth_port_busy", str(err)
-            except Exception as err:  # noqa: BLE001
+            except Exception as err:
                 error, error_detail = "pairing_failed", str(err)
                 _LOGGER.exception("Could not open the Openix pairing window")
             if error:

@@ -135,7 +135,7 @@ def validate_c545_chain(
     """
     try:
         certs = x509.load_pem_x509_certificates(fullchain_pem.encode("ascii"))
-    except Exception as err:  # noqa: BLE001
+    except Exception as err:
         raise CertProvisionError(
             f"Could not parse certificate PEM: {err}", error_code="invalid_cert_pem"
         ) from err
@@ -154,7 +154,7 @@ def validate_c545_chain(
     if private_key_pem is not None:
         try:
             priv = load_private_key_pem(private_key_pem)
-        except Exception as err:  # noqa: BLE001
+        except Exception as err:
             raise CertProvisionError(
                 f"Could not parse private key PEM: {err}", error_code="invalid_key_pem"
             ) from err
@@ -290,7 +290,7 @@ async def request_relay_certificate(
             info = json.loads(raw)
     except CertProvisionError:
         raise
-    except Exception as err:  # noqa: BLE001
+    except Exception as err:
         raise CertProvisionError(
             f"Could not reach certificate relay at {base}: {err}",
             error_code="relay_unreachable",
@@ -371,7 +371,7 @@ async def request_relay_certificate(
             data = json.loads(raw)
     except CertProvisionError:
         raise
-    except Exception as err:  # noqa: BLE001
+    except Exception as err:
         raise CertProvisionError(
             f"Certificate relay issuance failed: {err}",
             error_code="relay_unreachable",
@@ -526,7 +526,7 @@ class AwsAcmeClient:
                     self._directory = directory
             except CertProvisionError:
                 raise
-            except Exception as err:  # noqa: BLE001
+            except Exception as err:
                 raise CertProvisionError(
                     f"Could not reach ACME directory {self._directory_url}: {err}",
                     error_code="acme_unreachable",
@@ -547,7 +547,7 @@ class AwsAcmeClient:
                 return fresh
         except CertProvisionError:
             raise
-        except Exception as err:  # noqa: BLE001
+        except Exception as err:
             raise CertProvisionError(
                 f"Failed to get ACME Replay-Nonce: {err}", error_code="acme_unreachable"
             ) from err
@@ -584,7 +584,7 @@ class AwsAcmeClient:
                     if resp.status == 400 and b"badNonce" in raw and attempt < 2:
                         continue
                     return resp.status, dict(resp.headers), raw
-            except Exception as err:  # noqa: BLE001
+            except Exception as err:
                 raise CertProvisionError(
                     f"ACME HTTP request failed: {err}", error_code="acme_unreachable"
                 ) from err
@@ -651,7 +651,7 @@ class AwsAcmeClient:
         order_url = headers.get("Location") or headers.get("location")
         try:
             order = json.loads(raw.decode("utf-8"))
-        except Exception as err:  # noqa: BLE001
+        except Exception as err:
             raise CertProvisionError(
                 f"AWS ACME returned invalid order JSON: {err}", error_code="acme_order_failed"
             ) from err
@@ -698,7 +698,7 @@ class AwsAcmeClient:
                 )
             try:
                 order = json.loads(f_raw.decode("utf-8"))
-            except Exception as err:  # noqa: BLE001
+            except Exception as err:
                 raise CertProvisionError(
                     f"AWS ACME finalize returned invalid JSON: {err}",
                     error_code="acme_order_failed",
@@ -726,7 +726,7 @@ class AwsAcmeClient:
                 )
             try:
                 order = json.loads(p_raw.decode("utf-8"))
-            except Exception as err:  # noqa: BLE001
+            except Exception as err:
                 raise CertProvisionError(
                     f"AWS ACME poll returned invalid JSON: {err}", error_code="acme_order_failed"
                 ) from err

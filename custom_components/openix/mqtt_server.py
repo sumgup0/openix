@@ -859,7 +859,7 @@ class OpenixMqttServer:
                 peer_ip,
                 err,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             reason = "unexpected error"
             _LOGGER.exception("Unexpected error in Openix purifier session from %s", peer_ip)
         finally:

@@ -24,16 +24,16 @@ from cryptography.hazmat.primitives.asymmetric import ed25519
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "relay"))
 
-from acme_client import AcmeClient, AcmeError  # noqa: E402
-from openix.acme import (  # noqa: E402
+from acme_client import AcmeClient, AcmeError
+from openix.acme import (
     AwsAcmeClient,
     CertProvisionError,
     build_rsa_csr,
     generate_account_key,
     request_relay_certificate,
 )
-from pki_helpers import FakeAcmeServer, TestPKI, server_key  # noqa: E402
-from server import RelayState, create_app  # noqa: E402
+from pki_helpers import FakeAcmeServer, TestPKI, server_key
+from server import RelayState, create_app
 
 HOST = "u-0123456789ab.ox.test"
 RATE_LIMITED = "urn:ietf:params:acme:error:rateLimited"

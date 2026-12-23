@@ -20,20 +20,20 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from homeassistant.const import EVENT_STATE_CHANGED  # noqa: E402
-from homeassistant.core import Event, HomeAssistant, State  # noqa: E402
-from homeassistant.helpers import entity_registry as er  # noqa: E402
+from homeassistant.const import EVENT_STATE_CHANGED
+from homeassistant.core import Event, HomeAssistant, State
+from homeassistant.helpers import entity_registry as er
 
-from custom_components.openix import mqtt_server  # noqa: E402
-from custom_components.openix import certs as certs_module  # noqa: E402
-from custom_components.openix import hub as hub_module  # noqa: E402
-from custom_components.openix.certs import (  # noqa: E402
+from custom_components.openix import mqtt_server
+from custom_components.openix import certs as certs_module
+from custom_components.openix import hub as hub_module
+from custom_components.openix.certs import (
     STORAGE_KEY,
     STORAGE_VERSION,
     CertStatus,
     OpenixCertStore,
 )
-from custom_components.openix.const import (  # noqa: E402
+from custom_components.openix.const import (
     CERT_MODE_RELAY,
     CONF_ACME_DIRECTORY,
     CONF_AUTH_PORT,
@@ -44,10 +44,10 @@ from custom_components.openix.const import (  # noqa: E402
     DEFAULT_RELAY_URL,
     DOMAIN,
 )
-from custom_components.openix.hub import OpenixHub  # noqa: E402
-from custom_components.openix.runtime import get_loaded_hub  # noqa: E402
+from custom_components.openix.hub import OpenixHub
+from custom_components.openix.runtime import get_loaded_hub
 
-from openix_harness import (  # noqa: E402
+from openix_harness import (
     DEVICE_ID,
     FakePurifier,
     Pki,

@@ -30,7 +30,7 @@ for mod_name in (
         m.HomeAssistantError = type("HomeAssistantError", (Exception,), {})
         sys.modules[mod_name] = m
 
-from openix.hub import (  # noqa: E402
+from openix.hub import (
     _encode_dns_a_query,
     _parse_dns_a_response,
     check_port_available,

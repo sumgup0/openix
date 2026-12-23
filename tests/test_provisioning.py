@@ -32,7 +32,7 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "custom_components"))
 
-from openix.provisioning import (  # noqa: E402
+from openix.provisioning import (
     HelperDigests,
     OpenixPairPageView,
     OpenixPairStatusView,
@@ -194,7 +194,7 @@ class FakeHomeAssistant:
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
-            def do_GET(self) -> None:  # noqa: N802
+            def do_GET(self) -> None:
                 idx = min(outer.requests, len(outer.counts) - 1)
                 shown = events[min(outer.requests, len(events) - 1)] if events else []
                 outer.requests += 1
@@ -1055,7 +1055,7 @@ def _run_windows_command(
         (tmp_dir / f"openix_pair.{guid}.ps1").write_text("Write-Output 'PLANTED FILE'", encoding="ascii")
 
     class Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802
+        def do_GET(self) -> None:
             body = b"Write-Output 'ERROR BODY RAN'" if helper is None else helper.encode("ascii")
             self.send_response(500 if helper is None else 200)
             self.send_header("Content-Length", str(len(body)))

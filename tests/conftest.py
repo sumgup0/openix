@@ -16,10 +16,10 @@ if "homeassistant" not in sys.modules:
     ha_http = types.ModuleType("homeassistant.components.http")
     ha_core = types.ModuleType("homeassistant.core")
 
-    class HomeAssistantView:  # noqa: D101
+    class HomeAssistantView:
         pass
 
-    class HomeAssistant:  # noqa: D101
+    class HomeAssistant:
         pass
 
     ha_http.HomeAssistantView = HomeAssistantView

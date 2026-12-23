@@ -120,7 +120,7 @@ def make_http_handler(ca_bytes: bytes):
                 self.send_header("Content-Length", "0")
                 self.end_headers()
 
-        def log_message(self, format: str, *args) -> None:  # noqa: A002
+        def log_message(self, format: str, *args) -> None:
             return
 
     return RootCaHandler

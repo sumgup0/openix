@@ -22,9 +22,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "custom_components"))
 sys.path.insert(0, str(ROOT / "relay"))
 
-from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
-from openix import certs as certs_mod  # noqa: E402
-from openix.acme import (  # noqa: E402
+from aiohttp.test_utils import TestClient, TestServer
+from openix import certs as certs_mod
+from openix.acme import (
     AwsAcmeClient,
     CertProvisionError,
     b64u,
@@ -32,9 +32,9 @@ from openix.acme import (  # noqa: E402
     request_relay_certificate,
     validate_c545_chain,
 )
-from openix.certs import OpenixCertStore, _generate_local_device_ca, mint_purifier_credentials  # noqa: E402
-from acme_client import AcmeError  # noqa: E402
-from server import (  # noqa: E402
+from openix.certs import OpenixCertStore, _generate_local_device_ca, mint_purifier_credentials
+from acme_client import AcmeError
+from server import (
     SlidingWindowLimiter,
     RelayState,
     _client_ip,

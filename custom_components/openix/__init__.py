@@ -124,7 +124,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: OpenixConfigEntry) -> bo
     )
     try:
         await hub.async_start()
-    except Exception as err:  # noqa: BLE001
+    except Exception as err:
         await hub.async_stop()
         raise _setup_error(hass, hub, err) from err
     async_clear_start_failure(hass)
@@ -388,5 +388,5 @@ async def _async_add_resource(hass: HomeAssistant) -> None:
         elif existing["url"] != url:
             await resources.async_update_item(existing["id"], {"url": url})
             _LOGGER.info("Updated Openix card resource to %s", url)
-    except Exception:  # noqa: BLE001
+    except Exception:
         _LOGGER.exception("Could not register Openix card resource")

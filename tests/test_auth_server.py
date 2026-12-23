@@ -21,9 +21,9 @@ from cryptography.x509.oid import NameOID
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "custom_components"))
 
-from openix import auth_server as auth_mod  # noqa: E402
-from openix.auth_server import OpenixAuthServer  # noqa: E402
-from openix.certs import OpenixCertStore  # noqa: E402
+from openix import auth_server as auth_mod
+from openix.auth_server import OpenixAuthServer
+from openix.certs import OpenixCertStore
 
 
 class _MemoryStore:

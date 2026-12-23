@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "custom_components"))
 
-from openix.protocol import (  # noqa: E402
+from openix.protocol import (
     MQTT_CONNACK,
     MQTT_PINGRESP,
     MQTT_PUBACK,

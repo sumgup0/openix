@@ -214,7 +214,7 @@ def verify_signed_csr(
     try:
         raw_pub = b64u_decode(public_key_b64)
         pub = ed25519.Ed25519PublicKey.from_public_bytes(raw_pub)
-    except Exception as err:  # noqa: BLE001
+    except Exception as err:
         raise ValueError("Invalid Ed25519 public_key_b64") from err
 
     if len(csr_pem.encode("utf-8")) > MAX_CSR_BYTES:
@@ -222,7 +222,7 @@ def verify_signed_csr(
 
     try:
         csr = x509.load_pem_x509_csr(csr_pem.encode("ascii"))
-    except Exception as err:  # noqa: BLE001
+    except Exception as err:
         raise ValueError("Invalid PEM CSR") from err
 
     # cryptography loads a CSR lazily, so these reads can still fail on attacker-shaped input, and
@@ -230,14 +230,14 @@ def verify_signed_csr(
     # handler only maps ValueError to 400; anything else would be an anonymous 500 with a traceback.
     try:
         signature_valid = csr.is_signature_valid
-    except Exception as err:  # noqa: BLE001
+    except Exception as err:
         raise ValueError("Invalid PEM CSR") from err
     if not signature_valid:
         raise ValueError("CSR self-signature is invalid")
 
     try:
         csr_pub = csr.public_key()
-    except Exception as err:  # noqa: BLE001
+    except Exception as err:
         raise ValueError("Invalid PEM CSR") from err
     if not isinstance(csr_pub, rsa.RSAPublicKey) or csr_pub.key_size != 2048:
         raise ValueError("CSR must use an RSA-2048 key (required by Winix C545)")
@@ -259,7 +259,7 @@ def verify_signed_csr(
         san = csr.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
     except x509.ExtensionNotFound as err:
         raise ValueError("CSR must include a SubjectAlternativeName extension") from err
-    except Exception as err:  # noqa: BLE001
+    except Exception as err:
         # e.g. x509.DuplicateExtension or x509.UnsupportedGeneralNameType (x400Address SAN).
         raise ValueError("Invalid PEM CSR") from err
 
@@ -642,7 +642,7 @@ def create_app(state: RelayState | None = None) -> web.Application:
                 "ACME server unreachable while issuing for %s (ref %s): %r", hostname, ref, err
             )
             return _upstream_failure(ref)
-        except Exception:  # noqa: BLE001
+        except Exception:
             ref = secrets.token_hex(8)
             _LOGGER.exception("Unexpected issuance error for %s (ref %s)", hostname, ref)
             return web.json_response(

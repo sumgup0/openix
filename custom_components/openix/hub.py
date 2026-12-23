@@ -699,7 +699,7 @@ class OpenixHub:
             renewed = await self.cert_store.async_renew_if_needed(session, force=force)
         except asyncio.CancelledError:
             raise
-        except Exception as err:  # noqa: BLE001
+        except Exception as err:
             self.renewal_failures += 1
             self.last_renewal_error = str(err)[:300]
             self._update_issues()

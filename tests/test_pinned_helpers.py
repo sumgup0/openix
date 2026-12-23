@@ -212,7 +212,7 @@ def test_pinned_windows_command_works_with_a_certificate_windows_does_not_trust(
     helper = "param([string]$StatusUrl) Write-Output ('HELPER RAN ' + $StatusUrl)"
 
     class Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802
+        def do_GET(self) -> None:
             body = helper.encode("ascii")
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
@@ -258,7 +258,7 @@ def test_ps1_helper_reads_the_status_from_a_home_assistant_with_a_self_signed_ce
     assert "Get-Command" not in function.group(0)
 
     class Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802
+        def do_GET(self) -> None:
             body = b'{"active": true, "newly_paired_count": 1, "events": []}'
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
