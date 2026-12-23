@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -66,6 +67,28 @@ async def test_the_wizard_hands_out_the_key_and_the_purifier_pairs_with_it(
     await purifier.connect()
     await wait_for(lambda: hub.get_pairing_snapshot()["newly_paired"] == [DEVICE_ID])
     hass.config_entries.options.async_abort(result["flow_id"])
+
+
+async def test_the_wizard_commands_pin_the_helpers_exactly_as_home_assistant_serves_them(
+    hass: HomeAssistant, config_entry, hub: OpenixHub, hass_client_no_auth
+) -> None:
+    # If the wizard stopped passing the digests, its commands would fall back to downloading
+    # the helper without a hash; nothing else would notice.
+    result = await _open_wizard(hass, config_entry)
+    shown = result["description_placeholders"]
+    client = await hass_client_no_auth()
+    try:
+        for path, command, fold in (
+            ("/openix/pair.py", shown["mac_cmd"], False),
+            ("/openix/pair.ps1", shown["win_cmd"], True),
+        ):
+            response = await client.get(f"{path}?pinned")
+            assert response.status == 200, path
+            digest = hashlib.sha384(await response.read()).hexdigest()
+            assert (digest in command.lower()) if fold else (digest in command), path
+            assert f"{path}?pinned'" in command, path
+    finally:
+        hass.config_entries.options.async_abort(result["flow_id"])
 
 
 async def test_re_pairing_hands_out_a_key_too(hass: HomeAssistant, config_entry, hub: OpenixHub, online) -> None:

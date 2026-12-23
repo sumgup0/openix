@@ -122,10 +122,14 @@ def _sha384(text: str) -> str:
 
 
 _NOT_OFFERED = "The downloaded helper is not the one Home Assistant offered. Nothing was run. Copy the command again."
-# Exit status 1 unless the file (argv 1) has the SHA-384 in argv 2. python3 is needed anyway.
+# Unless the file (argv 1) has the SHA-384 in argv 2, prints _NOT_OFFERED to stderr and exits 1
+# (sys.exit with a string). The message comes from the check itself, so any other failure of this
+# step (no python3, the macOS stub that offers the developer tools, an unreadable file) shows its
+# own error instead. It sits inside a single-quoted shell argument: no quote of either kind in it.
 _PY_HASH_CHECK = (
     "import hashlib,sys;"
-    'sys.exit(hashlib.sha384(open(sys.argv[1],"rb").read()).hexdigest()!=sys.argv[2])'
+    'hashlib.sha384(open(sys.argv[1],"rb").read()).hexdigest()==sys.argv[2] '
+    f'or sys.exit("{_NOT_OFFERED}")'
 )
 
 
@@ -161,11 +165,10 @@ def pair_commands(
         mac_run = f'curl -fsSL {script_url} -o "$f" && python3 -I "$f"{mac_key}'
     else:
         # -k: the hash vouches for the file, so a self-signed certificate must not stop the
-        # download. The check is its own group, so its message is not printed when curl failed.
+        # download. The check runs only after curl succeeded and prints its own message.
         mac_run = (
             f'curl -fsSLk {script_url} -o "$f" && '
-            f"{{ python3 -I -c '{_PY_HASH_CHECK}' \"$f\" {digests.py} || "
-            f"{{ echo '{_NOT_OFFERED}' >&2; false; }}; }} && "
+            f"python3 -I -c '{_PY_HASH_CHECK}' \"$f\" {digests.py} && "
             f'python3 -I "$f" --status-url {_sh_single_quoted(status_url)}{mac_key}'
         )
     mac = (
@@ -183,11 +186,17 @@ def pair_commands(
         win_args = win_key
     else:
         # curl.exe (in Windows since 10 1803) and not irm: Windows PowerShell 5.1 has no way to
-        # skip the certificate check for one request. A native program's failure is not an
-        # error to PowerShell, hence the explicit throw. -ne compares without regard to case.
+        # skip the certificate check for one request. The Windows copy by its full path, not
+        # whichever curl.exe comes first on PATH. A native program's failure is not an error to
+        # PowerShell, hence the explicit throw. Without it (older Windows, Server 2016) irm
+        # downloads instead, with its normal certificate check: that works over plain http or
+        # with a certificate the computer trusts, and Stop makes its failure end the command.
+        # Either way the hash is checked before anything runs. -ne compares without regard to case.
         win_get = (
-            f"curl.exe -fsSLk -o $f '{ps1_url}'; "
-            "if ($LASTEXITCODE) { throw 'Could not download the pairing helper from Home Assistant.' }; "
+            '$c="$env:SystemRoot\\System32\\curl.exe"; '
+            f"if (Test-Path -LiteralPath $c) {{ & $c -fsSLk -o $f '{ps1_url}'; "
+            "if ($LASTEXITCODE) { throw 'Could not download the pairing helper from Home Assistant.' } } "
+            f"else {{ irm '{ps1_url}' -OutFile $f }}; "
             f"if ((Get-FileHash -LiteralPath $f -Algorithm SHA384).Hash -ne '{digests.ps1}') "
             f"{{ throw '{_NOT_OFFERED}' }}; "
         )
@@ -259,6 +268,7 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 import json
 import ssl
@@ -274,6 +284,9 @@ WINDOW_KEY_LEN = {int(WINDOW_KEY_LEN)}
 DEFAULT_CA_URL = "http://winix-iot-dev-repo.s3.amazonaws.com/rootCA/mqtt/AmazonRootCA1.pem"
 HOTSPOT_WAIT_S = 300
 CONFIRM_WAIT_S = 90
+STATUS_MAX_BYTES = 65536  # bounds what an unchecked answer can make the helper hold
+STATUS_DEADLINE_S = 8.0
+STATUS_CHUNK_BYTES = 4096
 
 # ---------------------------------------------------------------------------
 # Pure-Python AES-128-ECB + PKCS7 (zero external dependencies)
@@ -581,15 +594,41 @@ def detect_home_ssid():
         return ""
 
 
-def fetch_status(url):
-    """Read Home Assistant's non-secret pairing status. None if it cannot be reached."""
+def _read_status(url, deadline, result):
+    """The request itself; appends the status to `result` if it arrived whole and in time."""
     try:
         ctx = ssl._create_unverified_context() if url.lower().startswith("https") else None  # status only, nothing secret
-        with urllib.request.urlopen(url, timeout=4.0, context=ctx) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        return data if isinstance(data, dict) else None
+        with urllib.request.urlopen(url, timeout=min(4.0, STATUS_DEADLINE_S), context=ctx) as resp:
+            body = b""
+            while len(body) <= STATUS_MAX_BYTES:
+                if time.monotonic() > deadline:
+                    return
+                chunk = resp.read1(STATUS_CHUNK_BYTES)
+                if not chunk:
+                    break
+                body += chunk
+            if len(body) > STATUS_MAX_BYTES:
+                return
+        data = json.loads(body.decode("utf-8"))
+        if isinstance(data, dict) and time.monotonic() <= deadline:
+            result.append(data)
     except Exception:
-        return None
+        pass
+
+
+def fetch_status(url):
+    """Read Home Assistant's non-secret pairing status. None if it cannot be reached."""
+    # The certificate is not checked here, so whoever answers is not vouched for. The timeout of
+    # urlopen counts per socket operation, so headers or a body that drip in could hold it for as
+    # long as the sender likes. The request therefore runs in its own thread, and this one waits
+    # for it only until the deadline: connecting, the headers and the body are all inside it. The
+    # size is capped as well. A thread left behind is a daemon and ends with its next socket error.
+    deadline = time.monotonic() + STATUS_DEADLINE_S
+    result = []
+    worker = threading.Thread(target=_read_status, args=(url, deadline, result), daemon=True)
+    worker.start()
+    worker.join(STATUS_DEADLINE_S)
+    return result[0] if result and not worker.is_alive() else None
 
 
 def printable(text):
@@ -1170,13 +1209,14 @@ function Get-HomeSsid {
 # Assistant often has a self-signed certificate, the status holds nothing secret, and it only
 # decides which message is shown. curl.exe (in Windows since 10 1803) because Windows PowerShell
 # 5.1 cannot skip the check for one request; without it, the checked request is all there is.
+# Whoever answers is not vouched for, so the time and the size of the answer are both capped.
 # Looked for at its fixed place and not with Get-Command: for a command that does not exist,
 # Get-Command first analyses every installed module, about a second each time this is called.
 function Get-PairStatus([string]$url) {
     try {
         $curl = if ($env:SystemRoot) { Join-Path $env:SystemRoot 'System32\curl.exe' } else { '' }
         if ($curl -and (Test-Path -LiteralPath $curl)) {
-            $raw = & $curl -k -s -f --max-time 4 $url 2>$null
+            $raw = & $curl -k -s -f --max-time 4 --max-filesize 65536 $url 2>$null
             $failed = $LASTEXITCODE -ne 0
             $global:LASTEXITCODE = 0  # or a failed request would end up as this helper's exit status
             if ($failed) { return $null }
@@ -1748,9 +1788,14 @@ class OpenixPairPageView(HomeAssistantView):
         )
         # Over plain http (Home Assistant's LAN default) this page travels unencrypted. The commands
         # carry the hash of the script they download, but they arrive with the page, so integrity
-        # cannot be fixed in-band; pairing must still work there, so say so.
+        # cannot be fixed in-band; pairing must still work there, so say so. Over https the server
+        # cannot tell whether the browser trusted the certificate (self-signed is common), and the
+        # commands skip the check themselves, so a calmer note says what the browser's warning meant.
         http_warning = (
-            ""
+            '<div id="https-note" class="notice"><strong>Certificate warning?</strong> '
+            "If your browser warned about this page's certificate and you continued, that warning was "
+            "the only check of this page and of the commands on it, which normally do not check the certificate "
+            "themselves. Use them only on a network you trust.</div>"
             if request.scheme == "https"
             else '<div id="http-warning" class="warning"><strong>Unencrypted connection.</strong> '
             "This page was opened over plain http, so it and the commands below arrived over an "
