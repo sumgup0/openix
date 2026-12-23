@@ -9,7 +9,6 @@ WFM60-SFP201 RSA cipher suite list.
 
 Usage:
   python3 tools/local_ca_mqtt_server.py \
-    --cert-dir /tmp/openix-certs \
     --http-port 18080 \
     --mqtt-port 18883
 """
@@ -348,9 +347,13 @@ def main() -> None:
     ap.add_argument("--bind", default="0.0.0.0", help="Bind address (default 0.0.0.0)")
     ap.add_argument("--http-port", type=int, default=18080, help="HTTP port for Root CA download")
     ap.add_argument("--mqtt-port", type=int, default=18883, help="TLS MQTT port")
-    ap.add_argument("--cert-dir", default="/tmp/openix-certs", help="Directory for generated local CA/server certs")
+    ap.add_argument(
+        "--cert-dir",
+        default=Path.home() / ".openix-lab" / "ca-mqtt",
+        help="Directory for generated local CA/server certs",
+    )
     ap.add_argument("--sni", default=DEFAULT_SNI, help="Expected MQTT SNI hostname")
-    ap.add_argument("--cmd-file", default="/tmp/openix-cmd.json", help="Optional JSON command file path")
+    ap.add_argument("--cmd-file", help="Optional JSON command file path (default: cmd.json in --cert-dir)")
     ap.add_argument("--duration", type=int, default=0, help="Auto-exit after N seconds (0 = run forever)")
     args = ap.parse_args()
 
@@ -377,7 +380,9 @@ def main() -> None:
     print(f"[INIT] TLS 1.2 MQTT server listening on {args.bind}:{args.mqtt_port}", flush=True)
 
     store = ActiveClientStore()
-    threading.Thread(target=command_file_watcher, args=(Path(args.cmd_file), store), daemon=True).start()
+    threading.Thread(
+        target=command_file_watcher, args=(Path(args.cmd_file or Path(args.cert_dir) / "cmd.json"), store), daemon=True
+    ).start()
 
     deadline = time.time() + args.duration if args.duration > 0 else None
     try:

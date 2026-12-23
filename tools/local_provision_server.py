@@ -438,7 +438,7 @@ def main() -> int:
     ap.add_argument(
         "--dns", action="append", default=["us.api.winix-iot.com", "aw8th5c7y0s10-ats.iot.us-east-1.amazonaws.com"]
     )
-    ap.add_argument("--cert-dir", default="/tmp/openix_certs")
+    ap.add_argument("--cert-dir", default=os.path.join(os.path.expanduser("~"), ".openix-lab", "provision"))
     ap.add_argument("--http-port", type=int, default=18080)
     ap.add_argument("--https-port", type=int, default=18443)
     ap.add_argument("--mqtts-port", type=int, default=18883)
