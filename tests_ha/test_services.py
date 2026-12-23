@@ -43,9 +43,9 @@ async def test_actions_stay_registered_but_stop_working_when_the_entry_unloads(
     await hass.async_block_till_done()
     for action, data in ACTIONS.items():
         assert hass.services.has_service(DOMAIN, action), action
-    with pytest.raises(ServiceValidationError) as err:
-        await _call(hass, "start_pairing")
-    assert err.value.translation_key == "entry_not_loaded"
+        with pytest.raises(ServiceValidationError) as err:
+            await _call(hass, action, data)
+        assert err.value.translation_key == "entry_not_loaded", action
 
 
 async def test_a_non_admin_user_cannot_run_any_action(hass: HomeAssistant, hub, hass_read_only_user) -> None:
