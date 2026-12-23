@@ -6,26 +6,26 @@
 """Interactively request an AWS ACME certificate for one owner-controlled broker."""
 
 import argparse
-from datetime import datetime, timedelta
 import getpass
 import os
-from pathlib import Path
 import re
 import ssl
 import subprocess
 import sys
 import tempfile
 import warnings
+from datetime import datetime, timedelta
+from pathlib import Path
 
-from acme import client, errors, messages
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization as pem
-from cryptography.hazmat.primitives.asymmetric import rsa
 import josepy as jose
+from acme import client, errors, messages
+from check_broker_tls import amazon_root, check
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives import serialization as pem
+from cryptography.hazmat.primitives.asymmetric import rsa
 from requests import certs
 from requests.exceptions import RequestException
-
-from check_broker_tls import amazon_root, check
 
 
 def private_key(path: Path) -> rsa.RSAPrivateKey:

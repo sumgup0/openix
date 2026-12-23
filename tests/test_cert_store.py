@@ -12,7 +12,7 @@ import stat
 import tempfile
 import threading
 from collections.abc import AsyncIterator
-from datetime import datetime, timedelta, UTC
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +24,6 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
-
 from openix import acme as acme_mod
 from openix import certs as certs_mod
 from openix.acme import (
@@ -47,11 +46,11 @@ from pki_helpers import (
     FakeAcmeServer,
     FakeRelay,
     TestPKI,
+    key_pem,
     ok_json,
     ok_text,
     other_key,
     pem,
-    key_pem,
     server_key,
 )
 

@@ -31,12 +31,6 @@ from pathlib import Path
 from typing import Any
 
 import aiohttp
-from aiohttp import web
-from cryptography import x509
-from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import ed25519, rsa
-
 from acme_client import (
     AcmeClient,
     AcmeError,
@@ -45,6 +39,11 @@ from acme_client import (
     generate_account_key,
     load_account_key_pem,
 )
+from aiohttp import web
+from cryptography import x509
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ed25519, rsa
 
 logging.basicConfig(
     level=os.environ.get("OPENIX_LOG_LEVEL", "INFO"),

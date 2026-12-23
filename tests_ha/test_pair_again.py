@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, UTC
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -12,7 +12,8 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from openix_harness import DEVICE_ID, MAC, FakePurifier, Pki, wait_for
 
-from custom_components.openix import async_remove_config_entry_device, hub as hub_module, issuance
+from custom_components.openix import async_remove_config_entry_device, issuance
+from custom_components.openix import hub as hub_module
 from custom_components.openix.const import STATE_STORAGE_KEY
 from custom_components.openix.hub import OpenixHub
 

@@ -6,11 +6,11 @@ ACME are never contacted, and the purifier is an in-process TLS client.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 import copy
-from pathlib import Path
 import socket
 import sys
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -23,10 +23,17 @@ if str(ROOT) not in sys.path:
 from homeassistant.const import EVENT_STATE_CHANGED
 from homeassistant.core import Event, HomeAssistant, State
 from homeassistant.helpers import entity_registry as er
+from openix_harness import (
+    DEVICE_ID,
+    FakePurifier,
+    Pki,
+    build_test_pki,
+    wait_for,
+)
 
-from custom_components.openix import mqtt_server
 from custom_components.openix import certs as certs_module
 from custom_components.openix import hub as hub_module
+from custom_components.openix import mqtt_server
 from custom_components.openix.certs import (
     STORAGE_KEY,
     STORAGE_VERSION,
@@ -46,14 +53,6 @@ from custom_components.openix.const import (
 )
 from custom_components.openix.hub import OpenixHub
 from custom_components.openix.runtime import get_loaded_hub
-
-from openix_harness import (
-    DEVICE_ID,
-    FakePurifier,
-    Pki,
-    build_test_pki,
-    wait_for,
-)
 
 
 @pytest.fixture(autouse=True)
@@ -248,8 +247,9 @@ def _no_integration_misuse_warnings(caplog: pytest.LogCaptureFixture) -> Iterato
 @pytest.fixture
 def authority(pki: Pki, monkeypatch: pytest.MonkeyPatch):
     """No-network stand-in for the certificate relay, AWS ACME and the manual-cert check."""
-    from custom_components.openix import certs
     from openix_harness import FakeCertAuthority
+
+    from custom_components.openix import certs
 
     fake = FakeCertAuthority(pki)
     monkeypatch.setattr(certs, "request_relay_certificate", fake.request_relay_certificate)
@@ -261,8 +261,9 @@ def authority(pki: Pki, monkeypatch: pytest.MonkeyPatch):
 @pytest.fixture
 def dns(monkeypatch: pytest.MonkeyPatch):
     """Scripted DNS-check answers; when HA reports no address the fallback guess is 192.168.1.60."""
-    from custom_components.openix import config_flow
     from openix_harness import FakeDns
+
+    from custom_components.openix import config_flow
 
     fake = FakeDns()
     monkeypatch.setattr(config_flow, "async_check_dns", fake.check)

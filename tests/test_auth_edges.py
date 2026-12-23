@@ -14,10 +14,8 @@ import threading
 import time
 from typing import Any
 
-import pytest
-from stream_helpers import FakeWriter
-
 import openix.auth_server as auth_mod
+import pytest
 from openix.auth_server import (
     OpenixAuthServer,
     Refusal,
@@ -25,6 +23,7 @@ from openix.auth_server import (
     _http_json_response,
     _printable,
 )
+from stream_helpers import FakeWriter
 
 MAC = "AABBCC112233"
 

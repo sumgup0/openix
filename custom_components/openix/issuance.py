@@ -11,10 +11,10 @@ No Home Assistant imports and no I/O. MACs are passed as bare upper-case hex.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, UTC
-import re
+from datetime import UTC, datetime
 from typing import Any, Literal, cast
 
 from .certs import FINGERPRINT_ALG

@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import pytest
-
 from homeassistant.core import HomeAssistant
-
 from openix_harness import FakePurifier
 
 

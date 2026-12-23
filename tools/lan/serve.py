@@ -3,8 +3,8 @@
 import ctypes as c
 import errno
 import os
-from pathlib import Path
 import sys
+from pathlib import Path
 
 
 def restrict_network():

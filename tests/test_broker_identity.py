@@ -14,12 +14,11 @@ import json
 import logging
 
 import pytest
-from stream_helpers import DEV, FakeSSL, Link, control_topic, settle
-from test_broker_edges import SUBACK, Rig, dev_of, scenario, sync
-
 from openix.certs import certificate_fingerprint
 from openix.mqtt_server import _extract_peer_fingerprint
 from openix.protocol import build_mqtt_publish
+from stream_helpers import DEV, FakeSSL, Link, control_topic, settle
+from test_broker_edges import SUBACK, Rig, dev_of, scenario, sync
 
 OTHER_CN = "openix-112233445566"
 OWN_MAC = "AA:BB:CC:11:22:33"

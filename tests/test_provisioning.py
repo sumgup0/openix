@@ -20,10 +20,10 @@ import struct
 import subprocess
 import sys
 import threading
-from types import SimpleNamespace
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from cryptography.hazmat.primitives import padding
@@ -36,8 +36,8 @@ from openix.provisioning import (
     HelperDigests,
     OpenixPairPageView,
     OpenixPairStatusView,
-    mac_tail,
     helper_digests,
+    mac_tail,
     pair_commands,
     render_pair_ps1,
     render_pair_script,

@@ -27,7 +27,6 @@ import threading
 import time
 from pathlib import Path
 
-
 DEFAULT_SNI = "aw8th5c7y0s10-ats.iot.us-east-1.amazonaws.com"
 
 

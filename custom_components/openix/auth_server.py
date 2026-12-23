@@ -15,7 +15,6 @@ Assistant's own 25-year Openix Local Device CA.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
 import json
 import logging
 import re
@@ -23,6 +22,7 @@ import secrets
 import ssl
 import string
 import time
+from collections.abc import Awaitable, Callable
 from typing import Any, NamedTuple
 
 from .certs import OpenixCertStore

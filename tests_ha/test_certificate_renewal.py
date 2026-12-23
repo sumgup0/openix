@@ -11,7 +11,6 @@ from unittest.mock import patch
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
-
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import storage
 from homeassistant.util.file import WriteError

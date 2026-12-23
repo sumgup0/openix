@@ -6,8 +6,8 @@ is removed again as soon as the condition is gone.
 
 from __future__ import annotations
 
-from collections.abc import Collection
 import time
+from collections.abc import Collection
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir

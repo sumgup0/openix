@@ -1,9 +1,8 @@
 """Send one command to the same user's running Openix LAN broker."""
 
-from pathlib import Path
 import socket
 import sys
-
+from pathlib import Path
 
 if __name__ == '__main__':
     command = sys.argv[1:] or ['status']

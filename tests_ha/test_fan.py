@@ -6,10 +6,8 @@ import asyncio
 import time
 
 import pytest
-
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
-
 from openix_harness import FakePurifier, wait_for
 
 

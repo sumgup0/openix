@@ -2,17 +2,15 @@
 
 from __future__ import annotations
 
-from collections import Counter
 import logging
+from collections import Counter
 
 import pytest
-
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
+from openix_harness import wait_for
 
 from custom_components.openix.entity import OpenixEntity
-
-from openix_harness import wait_for
 
 
 async def test_renamed_entity_moves_to_the_new_id_and_follows_reports_once(

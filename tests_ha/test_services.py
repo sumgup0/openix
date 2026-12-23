@@ -3,17 +3,15 @@
 from __future__ import annotations
 
 import pytest
-
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError, Unauthorized
 from homeassistant.helpers.translation import async_get_translations
 from homeassistant.setup import async_setup_component
+from openix_harness import DEVICE_ID, FakePurifier, wait_for
 
 from custom_components.openix.acme import CertProvisionError
 from custom_components.openix.certs import OpenixCertStore
 from custom_components.openix.const import BRIGHTNESS_OPTIONS, DOMAIN, FAN_SPEED_TO_CODE
-
-from openix_harness import DEVICE_ID, FakePurifier, wait_for
 
 ACTIONS = {
     "start_pairing": {},

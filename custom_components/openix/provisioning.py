@@ -16,7 +16,6 @@ import re
 from typing import NamedTuple
 
 from aiohttp import web
-
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.core import HomeAssistant
 

@@ -6,18 +6,17 @@ import asyncio
 import socket
 
 import pytest
-
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
-from homeassistant.helpers import area_registry as ar, device_registry as dr
+from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.translation import async_get_translations
+from openix_harness import FakePurifier, Pki, wait_for
 
 from custom_components.openix import async_remove_config_entry_device
 from custom_components.openix.const import DOMAIN
 from custom_components.openix.hub import OpenixHub
-
-from openix_harness import FakePurifier, Pki, wait_for
 
 NEW_MAC, NEW_ID = "112233445566", "112233445566_NEW0000001"
 NEXT_MAC, NEXT_ID = "665544332211", "665544332211_NEXT000001"

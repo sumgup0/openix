@@ -8,27 +8,26 @@ stalled handshake, and 127.0.0.2, 127.0.0.3 ... stand in for other hosts on the 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
 import contextlib
-from dataclasses import dataclass
 import gc
 import logging
-from pathlib import Path
 import socket
 import ssl
 import sys
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
-import pytest
-from stream_helpers import FakeWriter, connect_packet, control_topic, settle, subscribe_packet
-from test_servers_e2e import _https_get, _MemoryStore, _seed_test_server_cert
-
 import openix.auth_server as auth_mod
+import openix.mqtt_server as mqtt_mod
+import pytest
 from openix.auth_server import OpenixAuthServer
 from openix.certs import OpenixCertStore
-import openix.mqtt_server as mqtt_mod
 from openix.mqtt_server import OpenixMqttServer
 from openix.protocol import read_mqtt_packet
+from stream_helpers import FakeWriter, connect_packet, control_topic, settle, subscribe_packet
+from test_servers_e2e import _https_get, _MemoryStore, _seed_test_server_cert
 
 DEV = "AABBCC112233_edge"
 CONNACK, SUBACK, PINGRESP = 2, 9, 13

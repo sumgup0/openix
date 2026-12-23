@@ -8,7 +8,6 @@ import struct
 from typing import Any
 
 import pytest
-
 from openix.const import C545_DEFAULT_RATED_HOURS, FAN_OFF, MODE_AUTO
 from openix.protocol import (
     MAX_MQTT_PACKET_SIZE,
@@ -21,8 +20,8 @@ from openix.protocol import (
     build_a211_command,
     build_mqtt_connack,
     build_mqtt_pingresp,
-    build_mqtt_publish,
     build_mqtt_pubcomp,
+    build_mqtt_publish,
     build_mqtt_pubrec,
     build_mqtt_unsuback,
     parse_mqtt_connect,

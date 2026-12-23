@@ -5,14 +5,14 @@ from __future__ import annotations
 import json
 
 import pytest
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
+from homeassistant.setup import async_setup_component
+from openix_harness import DEVICE_ID, MAC, Pki
 from pytest_homeassistant.components.diagnostics import (
     get_diagnostics_for_config_entry,
     get_diagnostics_for_device,
 )
-
-from homeassistant.core import HomeAssistant
-from homeassistant.helpers import device_registry as dr
-from homeassistant.setup import async_setup_component
 
 from custom_components.openix.const import (
     CONF_ACME_EAB_HMAC,
@@ -22,8 +22,6 @@ from custom_components.openix.const import (
     CONF_RELAY_ACCESS_KEY,
     CONF_RELAY_URL,
 )
-
-from openix_harness import DEVICE_ID, MAC, Pki
 
 SECRET_BODY = "TOPSECRETKEYBODYTOPSECRETKEYBODY"
 

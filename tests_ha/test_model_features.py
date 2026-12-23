@@ -6,16 +6,14 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Awaitable, Callable
 
 import pytest
-
+from conftest import async_setup_openix
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from openix_harness import DEVICE_ID, FakePurifier, Pki, wait_for
 
 from custom_components.openix.const import DOMAIN
 from custom_components.openix.hub import OpenixHub
-
-from conftest import async_setup_openix
-from openix_harness import DEVICE_ID, FakePurifier, Pki, wait_for
 
 C710_ONLY = [
     ("switch", "child_lock"),

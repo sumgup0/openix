@@ -3,10 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from collections import deque
-from collections.abc import Awaitable, Collection
-from dataclasses import dataclass
-from datetime import datetime, UTC
 import logging
 import re
 import secrets
@@ -14,6 +10,10 @@ import socket
 import ssl
 import struct
 import time
+from collections import deque
+from collections.abc import Awaitable, Collection
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -25,10 +25,10 @@ from homeassistant.helpers.storage import Store
 
 from .auth_server import WINDOW_KEY_LEN, OpenixAuthServer, Refusal, new_window_key
 from .certs import (
-    CertStatus,
-    OpenixCertStore,
     STORAGE_KEY,
     STORAGE_VERSION,
+    CertStatus,
+    OpenixCertStore,
     certificate_fingerprint,
 )
 from .const import (
@@ -36,11 +36,11 @@ from .const import (
     CERT_CHECK_INTERVAL_S,
     CERT_RETRY_INTERVAL_S,
     DEFAULT_AUTH_PORT,
-    MAX_AUTH_URL_LEN,
     DEFAULT_MQTT_HOST,
     DEFAULT_MQTT_PORT,
     DEFAULT_PAIRING_TIMEOUT_S,
     DOMAIN,
+    MAX_AUTH_URL_LEN,
     NEW_CERTIFICATE_GRACE_S,
     RECONNECT_GRACE_S,
     SIGNAL_DEVICE_FEATURES,

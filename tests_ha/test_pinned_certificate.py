@@ -5,7 +5,8 @@ from __future__ import annotations
 import pytest
 from conftest import async_setup_openix
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import device_registry as dr, issue_registry as ir
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import issue_registry as ir
 from openix_harness import DEVICE_ID, MAC, FakePurifier, Pki, wait_for
 
 from custom_components.openix import hub as hub_module

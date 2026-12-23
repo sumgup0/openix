@@ -14,7 +14,18 @@ import ssl
 import time
 from typing import Any
 
+import openix.mqtt_server as mqtt_mod
 import pytest
+from openix.mqtt_server import (
+    OpenixCommandError,
+    OpenixDevice,
+    OpenixMqttServer,
+    PowerOutageSnapshot,
+    _configure_client_socket,
+    _extract_peer_cn,
+    _mac_from_cn,
+)
+from openix.protocol import PurifierState, build_mqtt_publish
 from stream_helpers import (
     DEV,
     FakeSock,
@@ -26,18 +37,6 @@ from stream_helpers import (
     settle,
     subscribe_packet,
 )
-
-import openix.mqtt_server as mqtt_mod
-from openix.mqtt_server import (
-    OpenixCommandError,
-    OpenixDevice,
-    OpenixMqttServer,
-    PowerOutageSnapshot,
-    _configure_client_socket,
-    _extract_peer_cn,
-    _mac_from_cn,
-)
-from openix.protocol import PurifierState, build_mqtt_publish
 
 PINGREQ, DISCONNECT = 12, 14
 PUBACK, PUBREC, PUBREL, PUBCOMP, UNSUBACK, PINGRESP, SUBACK = 4, 5, 6, 7, 11, 13, 9
@@ -1138,9 +1137,8 @@ async def test_close_aborts_a_socket_whose_peer_never_finishes_the_tls_shutdown(
 
 
 def test_starting_twice_keeps_the_same_listener_and_reload_swaps_it() -> None:
-    from test_servers_e2e import _MemoryStore, _seed_test_server_cert
-
     from openix.certs import OpenixCertStore
+    from test_servers_e2e import _MemoryStore, _seed_test_server_cert
 
     async def go() -> None:
         certs = OpenixCertStore(_MemoryStore())

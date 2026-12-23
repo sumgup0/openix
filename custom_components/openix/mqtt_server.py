@@ -13,9 +13,7 @@ Supports multiple C545 units simultaneously with:
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
 import contextlib
-from dataclasses import dataclass, field
 import functools
 import json
 import logging
@@ -23,6 +21,8 @@ import re
 import socket
 import ssl
 import time
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass, field
 from typing import Any, NoReturn, cast
 
 from .certs import OpenixCertStore, certificate_fingerprint

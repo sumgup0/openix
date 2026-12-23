@@ -4,10 +4,9 @@ from __future__ import annotations
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
+from openix_harness import DEVICE_ID, FakePurifier, wait_for
 
 from custom_components.openix.const import DOMAIN
-
-from openix_harness import DEVICE_ID, FakePurifier, wait_for
 
 
 async def test_connected_purifier_creates_entities_with_its_reported_state(

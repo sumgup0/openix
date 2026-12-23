@@ -15,9 +15,9 @@ from homeassistant.setup import async_setup_component
 from openix_harness import DEVICE_ID, MAC, FakePurifier, Pki, wait_for
 from pytest_homeassistant.components.diagnostics import get_diagnostics_for_config_entry
 
+from custom_components.openix import hub as hub_module
 from custom_components.openix.certs import certificate_fingerprint
 from custom_components.openix.const import DOMAIN, STATE_STORAGE_KEY, STATE_STORAGE_VERSION
-from custom_components.openix import hub as hub_module
 from custom_components.openix.hub import OpenixHub
 
 

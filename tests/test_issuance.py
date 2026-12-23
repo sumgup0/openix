@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, UTC
 import hashlib
 import ssl
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from openix.certs import certificate_fingerprint, mint_purifier_credentials

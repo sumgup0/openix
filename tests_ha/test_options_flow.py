@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, UTC
 import socket
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
-
+from conftest import async_setup_openix
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
@@ -23,8 +23,6 @@ from custom_components.openix.const import (
     DOMAIN,
 )
 from custom_components.openix.hub import OpenixHub
-
-from conftest import async_setup_openix
 
 
 def _free_port() -> int:

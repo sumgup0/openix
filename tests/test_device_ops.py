@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
 import contextlib
 import json
 import os
-from pathlib import Path
 import ssl
 import tempfile
+from collections.abc import AsyncIterator
+from pathlib import Path
 
 import pytest
-
 from openix.certs import OpenixCertStore
 from openix.const import RECONNECT_GRACE_S
 from openix.mqtt_server import OpenixCommandError, OpenixMqttServer
@@ -26,9 +25,9 @@ from openix.protocol import (
     read_mqtt_packet,
 )
 from test_servers_e2e import (
-    _MemoryStore,
     _build_connect_pkt,
     _build_subscribe_pkt,
+    _MemoryStore,
     _seed_test_server_cert,
 )
 

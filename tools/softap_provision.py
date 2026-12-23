@@ -29,7 +29,6 @@ import socket
 import struct
 import sys
 
-
 # ---------------------------------------------------------------------------
 # Pure-Python AES-128-ECB + PKCS7 (zero external dependencies)
 # ---------------------------------------------------------------------------

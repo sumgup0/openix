@@ -2,25 +2,22 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
 import socket
 import time
+from datetime import timedelta
 
 import pytest
-
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
-
+from openix_harness import wait_for
 from pytest_homeassistant.common import async_fire_time_changed
 
 from custom_components.openix import issues
 from custom_components.openix.acme import CertProvisionError
 from custom_components.openix.certs import CertStatus, OpenixCertStore
 from custom_components.openix.const import CERT_MODE_MANUAL, DOMAIN
-
-from openix_harness import wait_for
 
 
 def _open_issues(hass: HomeAssistant) -> set[str]:

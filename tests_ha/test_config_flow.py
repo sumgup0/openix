@@ -6,14 +6,14 @@ router DNS lookup). Every error is shown and then recovered from inside the same
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 import contextlib
 import socket
+from collections.abc import Iterator
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-
+from conftest import async_setup_openix
 from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
@@ -40,8 +40,6 @@ from custom_components.openix.const import (
     DEFAULT_RELAY_URL,
     DOMAIN,
 )
-
-from conftest import async_setup_openix
 
 ACME_DIRECTORY = "https://acme.example.test/directory"
 OWN_HOST = "openix.example.com"

@@ -15,7 +15,7 @@ import json
 import random
 import re
 from dataclasses import dataclass
-from datetime import datetime, UTC
+from datetime import UTC, datetime
 from typing import Any
 
 import aiohttp

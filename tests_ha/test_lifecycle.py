@@ -6,17 +6,15 @@ import asyncio
 import time
 
 import pytest
-
+from conftest import async_setup_openix
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
+from openix_harness import DEVICE_ID, FakePurifier, wait_for
 
 from custom_components.openix import async_remove_config_entry_device
 from custom_components.openix.const import STATE_STORAGE_KEY
 from custom_components.openix.runtime import get_loaded_hub
-
-from conftest import async_setup_openix
-from openix_harness import DEVICE_ID, FakePurifier, wait_for
 
 GRACE_S = 1.0
 

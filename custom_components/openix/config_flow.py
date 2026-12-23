@@ -37,7 +37,7 @@ from homeassistant.helpers.selector import (
 from homeassistant.helpers.storage import Store
 
 from .acme import CertProvisionError
-from .certs import OpenixCertStore, STORAGE_KEY, STORAGE_VERSION
+from .certs import STORAGE_KEY, STORAGE_VERSION, OpenixCertStore
 from .const import (
     CERT_MODE_AWS_ACME,
     CERT_MODE_MANUAL,

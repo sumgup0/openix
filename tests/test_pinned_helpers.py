@@ -11,17 +11,16 @@ import shutil
 import ssl
 import subprocess
 import threading
-from datetime import datetime, timedelta, UTC
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
+import test_provisioning
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
-
-import test_provisioning
 from openix.provisioning import (
     HelperDigests,
     OpenixPairPageView,
