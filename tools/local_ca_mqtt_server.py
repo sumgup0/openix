@@ -19,13 +19,10 @@ from __future__ import annotations
 import argparse
 import http.server
 import json
-import os
-import select
 import socket
 import ssl
 import struct
 import subprocess
-import sys
 import threading
 import time
 from pathlib import Path

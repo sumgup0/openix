@@ -25,7 +25,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 from cryptography.x509.oid import NameOID
 
-from openix.acme import b64u, b64u_decode, derive_relay_hostname
+from openix.acme import b64u_decode, derive_relay_hostname
 
 
 @functools.cache

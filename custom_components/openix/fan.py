@@ -13,7 +13,6 @@ from homeassistant.util.percentage import (
 )
 
 from .const import (
-    FAN_SLEEP,
     MODE_AUTO,
     ORDERED_NAMED_FAN_SPEEDS,
     PRESET_AUTO,

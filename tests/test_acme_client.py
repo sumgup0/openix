@@ -18,7 +18,6 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
 
-from openix import acme as acme_mod
 from openix.acme import (
     AwsAcmeClient,
     CertProvisionError,

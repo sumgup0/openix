@@ -24,7 +24,6 @@ from cryptography.hazmat.primitives.asymmetric import ed25519, rsa
 from cryptography.x509.oid import NameOID
 
 from custom_components.openix.acme import (
-    CertProvisionError,
     IssuedCertResult,
     dump_private_key_pem,
     validate_c545_chain,

@@ -40,7 +40,6 @@ from custom_components.openix.const import (
     DEFAULT_RELAY_URL,
     DOMAIN,
 )
-from custom_components.openix.hub import OpenixHub
 
 from conftest import async_setup_openix
 

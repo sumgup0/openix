@@ -12,7 +12,6 @@ import socket
 import ssl
 import threading
 import time
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
