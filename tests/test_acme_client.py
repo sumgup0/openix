@@ -857,7 +857,7 @@ def test_relay_generic_upstream_failure_still_gives_the_user_a_reference(pki: Te
         },
         status=502,
     )
-    with pytest.raises(CertProvisionError, match="try again later.*0123456789abcdef") as exc:
+    with pytest.raises(CertProvisionError, match=r"try again later.*0123456789abcdef") as exc:
         relay_call(relay)
     assert exc.value.error_code == "relay_error"
 

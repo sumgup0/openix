@@ -820,7 +820,7 @@ def test_failed_first_acme_order_still_saves_the_account_but_not_the_mode(pki: T
             await store.async_provision_aws_acme(session, HOST, directory)
         return store, backing
 
-    store, backing = run(go())
+    store, _backing = run(go())
     assert fake.accounts_created == 1  # the retry used the account saved by the failed attempt
     assert store.mode == CERT_MODE_AWS_ACME and store.get_status().valid
 
@@ -1118,7 +1118,7 @@ def test_renewal_cancelled_after_the_key_was_made_reuses_that_key_next_time(
     async def go() -> tuple[OpenixCertStore, FakeRelay]:
         store = await loaded()
         made_now = _counting_key_generator(monkeypatch)  # the first load's key is not counted
-        async with relay_env(pki, store) as (relay, session, base):
+        async with relay_env(pki, store) as (relay, session, _base):
             relay.issue_delay_s = 1.0
             task = asyncio.create_task(store.async_renew_if_needed(session, force=True))
             while relay.issue_calls < 1:

@@ -645,7 +645,8 @@ async def test_certificate_name_supplies_mac_and_peer_details(rig: Rig) -> None:
             b'{"header": {"deviceId": "D"}, "values": {"deviceGroup": "Air01", "modelId": "C100"}}', id="other-model"
         ),
         pytest.param(
-            b'{"header": {"deviceId": "OTHER"}, "values": {"deviceGroup": "Air01", "modelId": "C545", "apiNo": "A210", "attributes": {"A02": "1"}}}',
+            b'{"header": {"deviceId": "OTHER"}, "values": {"deviceGroup": "Air01", "modelId": "C545", '
+            b'"apiNo": "A210", "attributes": {"A02": "1"}}}',
             id="other-device-than-subscribed",
         ),
     ],

@@ -127,7 +127,7 @@ def test_mac_formatting_and_json_responses() -> None:
 def test_request_line_without_a_path_is_a_400(raw: bytes) -> None:
     async def go() -> None:
         srv, events, _ = make_server()
-        writer, status, headers, body = await exchange(srv, raw)
+        writer, status, _headers, body = await exchange(srv, raw)
         assert status == 400 and body == {"error": "malformed request"}
         assert writer.closed and not srv._active_writers and not events.items
 
@@ -137,7 +137,7 @@ def test_request_line_without_a_path_is_a_400(raw: bytes) -> None:
 @pytest.mark.parametrize("method", ["POST", "PUT", "DELETE", "HEAD", "OPTIONS"])
 def test_only_get_is_served(method: str) -> None:
     async def go() -> None:
-        srv, events, certs = make_server()
+        srv, _events, certs = make_server()
         writer, status, _h, body = await exchange(srv, f"{method} /auth/register/token/{MAC} HTTP/1.1\r\n\r\n".encode())
         assert status == 405 and body == {"error": "GET only"}
         assert not srv._tokens and not certs.minted  # a refused request must not have side effects

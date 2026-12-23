@@ -159,7 +159,7 @@ async def test_a_pairing_port_equal_to_the_mqtt_port_is_refused_until_it_differs
 
 
 async def test_a_busy_new_pairing_port_is_refused_until_it_is_free(hass: HomeAssistant, installation) -> None:
-    entry, hub = installation
+    entry, _hub = installation
     blocker = socket.socket()
     blocker.bind(("0.0.0.0", 0))
     blocker.listen(1)
@@ -271,7 +271,7 @@ async def test_an_unexpected_failure_to_open_the_pairing_window_is_shown_and_ret
 
 
 async def test_a_wait_for_a_purifier_that_fails_ends_in_the_try_again_menu(hass: HomeAssistant, installation) -> None:
-    entry, hub = installation
+    entry, _hub = installation
     options = hass.config_entries.options
     menu = await options.async_init(entry.entry_id)
     with patch.object(OpenixHub, "async_wait_for_pairing", AsyncMock(side_effect=RuntimeError("lost"))):
@@ -287,7 +287,7 @@ async def test_a_wait_for_a_purifier_that_fails_ends_in_the_try_again_menu(hass:
 async def test_naming_a_purifier_that_is_not_in_the_registry_yet_gets_one_more_try(
     hass: HomeAssistant, installation
 ) -> None:
-    entry, hub = installation
+    entry, _hub = installation
     flow = _bare_flow(hass, entry)
     flow._device_id = "aabbccddeeff_new"
     with patch.object(OpenixOptionsFlow, "_async_name_device", AsyncMock(return_value=False)):
@@ -302,7 +302,7 @@ async def test_naming_a_purifier_that_is_not_in_the_registry_yet_gets_one_more_t
 
 
 async def test_naming_waits_about_three_seconds_for_the_device_then_gives_up(hass: HomeAssistant, installation) -> None:
-    entry, hub = installation
+    entry, _hub = installation
     flow = _bare_flow(hass, entry)
     sleep = AsyncMock()
     with patch("custom_components.openix.config_flow.asyncio.sleep", sleep):

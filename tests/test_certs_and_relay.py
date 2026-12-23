@@ -11,6 +11,7 @@ import time
 import types
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 from cryptography import x509
@@ -198,7 +199,7 @@ def test_relay_refuses_to_start_when_hostnames_would_not_fit_a_csr_common_name(
     base = "relay.example-operator.example"  # 30 chars: u- + 32 hex + . + 30 = 65
     monkeypatch.setenv("OPENIX_BASE_DOMAIN", base)
     monkeypatch.setenv("OPENIX_INSTALL_ID_HEX_LEN", "32")
-    with pytest.raises(ValueError, match="OPENIX_INSTALL_ID_HEX_LEN.*OPENIX_BASE_DOMAIN"):
+    with pytest.raises(ValueError, match=r"OPENIX_INSTALL_ID_HEX_LEN.*OPENIX_BASE_DOMAIN"):
         RelayState()
     monkeypatch.setenv("OPENIX_INSTALL_ID_HEX_LEN", "31")  # exactly 64: allowed
     assert RelayState().install_id_hex_len == 31
@@ -556,7 +557,7 @@ class _StubRelay:
 
     base_domain = "ox.15ch.uk"
     directory_url = "https://acme.invalid/directory"
-    trusted_proxies = {"127.0.0.1"}
+    trusted_proxies: ClassVar[set[str]] = {"127.0.0.1"}
     client_ip_header = ""
     install_id_hex_len = 12
     _account_url = "https://acme.invalid/acct/1"
