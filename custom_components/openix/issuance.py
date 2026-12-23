@@ -139,7 +139,8 @@ class CertificateLedger:
         self._claims.clear()
         self._window_for = for_device
         now = self._now()
-        return any([self._drop_expired(device_id, now) for device_id in list(self._next)])
+        # A list, not a generator: any() would stop at the first hit and leave the rest undropped
+        return any([self._drop_expired(device_id, now) for device_id in list(self._next)])  # noqa: C419
 
     def claim(self, mac: str, address: str) -> None:
         """This address is about to get a certificate for this MAC. The first one keeps it."""

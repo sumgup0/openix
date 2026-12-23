@@ -362,7 +362,7 @@ class OpenixCertStore:
 
     def _get_identity_key(self) -> ed25519.Ed25519PrivateKey:
         key = load_private_key_pem(self._data["identity_key_pem"])
-        assert isinstance(key, ed25519.Ed25519PrivateKey)
+        assert isinstance(key, ed25519.Ed25519PrivateKey)  # noqa: S101  (narrows the type; we made this key)
         return key
 
     def mint_device_credentials(self, mac_upper: str) -> tuple[str, str]:

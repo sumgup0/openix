@@ -452,7 +452,7 @@ def _finalize_retry_delay(headers: dict[str, str]) -> float:
     """Seconds to wait: Retry-After if it is 1 to 10 whole seconds, else the default, plus jitter."""
     value = next((v.strip() for k, v in headers.items() if k.lower() == "retry-after"), "")
     base = float(value) if _SANE_RETRY_AFTER_RE.fullmatch(value) else FINALIZE_RETRY_DEFAULT_S
-    return base + random.uniform(0.5, 2.0)
+    return base + random.uniform(0.5, 2.0)  # noqa: S311  (retry jitter, not a secret)
 
 
 class AwsAcmeClient:

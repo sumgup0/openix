@@ -97,10 +97,7 @@ def _sign_jws(
 ) -> dict[str, str]:
     """Build a flattened RFC 7515 JWS JSON object."""
     prot_b64 = b64u(json.dumps(protected, separators=(",", ":")).encode("utf-8"))
-    if payload == "":
-        pay_b64 = ""
-    else:
-        pay_b64 = b64u(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+    pay_b64 = "" if payload == "" else b64u(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
     signing_input = f"{prot_b64}.{pay_b64}".encode("ascii")
 
     if isinstance(key, ec.EllipticCurvePrivateKey):
@@ -233,7 +230,7 @@ def _finalize_retry_delay(headers: dict[str, str]) -> float:
     """Seconds to wait: Retry-After if it is 1 to 10 whole seconds, else the default, plus jitter."""
     value = next((v.strip() for k, v in headers.items() if k.lower() == "retry-after"), "")
     base = float(value) if _SANE_RETRY_AFTER_RE.fullmatch(value) else FINALIZE_RETRY_DEFAULT_S
-    return base + random.uniform(0.5, 2.0)
+    return base + random.uniform(0.5, 2.0)  # noqa: S311  (retry jitter, not a secret)
 
 
 class AcmeClient:

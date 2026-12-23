@@ -465,7 +465,9 @@ class OpenixAuthServer:
             resp_bytes = _http_json_response(200, "OK", payload)
             self._emit(
                 "info",
-                f"Purifier {_format_mac(mac_upper)} ({peer_ip}) received local 25-year mTLS certificate ({len(resp_bytes)} B), requested{with_key or ' without a pairing key'} — waiting for MQTT connection...",
+                f"Purifier {_format_mac(mac_upper)} ({peer_ip}) received local 25-year mTLS certificate "
+                f"({len(resp_bytes)} B), requested{with_key or ' without a pairing key'} "
+                "— waiting for MQTT connection...",
                 {"stage": "cert_issued", "mac": mac_upper, "ip": peer_ip},
             )
             return resp_bytes
