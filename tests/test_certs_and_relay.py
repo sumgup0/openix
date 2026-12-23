@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 import hashlib
 import json
 import sys
@@ -51,7 +51,7 @@ def _make_self_signed_cert(hostname: str, *, key_type: str = "rsa2048", key_enci
         key = ec.generate_private_key(ec.SECP256R1())
     else:
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     subj = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, hostname)])
     cert = (
         x509.CertificateBuilder()
@@ -262,7 +262,7 @@ class _FakeResp:
     async def json(self):
         return json.loads(self._text)
 
-    async def __aenter__(self) -> "_FakeResp":
+    async def __aenter__(self) -> _FakeResp:
         return self
 
     async def __aexit__(self, *_exc) -> bool:
@@ -607,7 +607,7 @@ def test_relay_issue_rejects_non_finite_timestamp_with_400() -> None:
 def test_relay_issue_reports_acme_timeout_as_502() -> None:
     id_key, host = _relay_identity()
     body = _signed_issue(id_key, _csr(host, [x509.DNSName(host)]))
-    status = asyncio.run(_post_issue(_StubRelay(asyncio.TimeoutError()), json.dumps(body)))
+    status = asyncio.run(_post_issue(_StubRelay(TimeoutError()), json.dumps(body)))
     assert status == 502
 
 

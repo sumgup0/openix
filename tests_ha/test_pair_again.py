@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Any
 
 import pytest
@@ -195,7 +195,7 @@ async def test_a_new_certificate_left_unused_past_its_lifetime_is_refused(
     await hub.async_start_pairing(pair_again_id=DEVICE_ID)
     await paired.provision(hub.auth_port)
     await hub.async_stop_pairing()
-    later = datetime.now(timezone.utc) + timedelta(minutes=11)  # the lifetime is ten minutes
+    later = datetime.now(UTC) + timedelta(minutes=11)  # the lifetime is ten minutes
     monkeypatch.setattr(issuance, "_utc_now", lambda: later)
     await paired.drop()
     await paired.connect(announce=False)

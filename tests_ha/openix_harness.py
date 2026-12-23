@@ -10,7 +10,7 @@ import asyncio
 from collections.abc import Callable
 import contextlib
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 import json
 import os
 from pathlib import Path
@@ -97,7 +97,7 @@ def build_test_pki() -> Pki:
 
 def self_signed_broker_cert(srv_key: rsa.RSAPrivateKey) -> str:
     """A broker certificate for `srv_key` that the simulated purifier can be told to trust."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, BROKER_HOST)])
     server_cert = (
         x509.CertificateBuilder()
@@ -353,7 +353,7 @@ class FakeCertAuthority:
         self.accept_manual = False
 
     def _issued(self, host: str, server_key: rsa.RSAPrivateKey, account_url: str = "") -> IssuedCertResult:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         return IssuedCertResult(
             hostname=host,
             fullchain_pem=self_signed_broker_cert(server_key),
@@ -400,7 +400,7 @@ class FakeCertAuthority:
             return validate_c545_chain(
                 fullchain_pem, expected_hostname, private_key_pem=private_key_pem
             )
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         return now - timedelta(days=1), now + timedelta(days=60)
 
     @property

@@ -346,7 +346,7 @@ def main() -> None:
         while deadline is None or time.time() < deadline:
             try:
                 conn, addr = mqtt_srv.accept()
-            except socket.timeout:
+            except TimeoutError:
                 continue
             threading.Thread(target=handle_mqtt_client, args=(conn, addr, ctx, store), daemon=True).start()
     except KeyboardInterrupt:

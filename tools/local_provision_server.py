@@ -356,8 +356,8 @@ def main() -> int:
 
     ca_crt, srv_crt, srv_key, cli_crt, cli_key = ensure_certs(args.cert_dir, args.ip, args.dns)
     ca_bytes = open(ca_crt, "rb").read()
-    cli_crt_text = open(cli_crt, "r").read()
-    cli_key_text = open(cli_key, "r").read()
+    cli_crt_text = open(cli_crt).read()
+    cli_key_text = open(cli_key).read()
     tls_ctx = make_tls_ctx(ca_crt, srv_crt, srv_key)
 
     threads = [

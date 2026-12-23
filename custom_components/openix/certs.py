@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 import hashlib
 import json
 import logging
@@ -74,7 +74,7 @@ class CertStatus:
 def _generate_local_device_ca() -> tuple[str, str]:
     """Generate a 25-year RSA-2048 local CA for authenticating purifiers over mTLS."""
     ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     subject = x509.Name(
         [
             x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Openix Local"),
@@ -163,7 +163,7 @@ def mint_purifier_credentials(
     ca_key = load_private_key_pem(ca_key_pem)
     dev_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     cn = f"openix-{clean_mac.lower()}"
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
     dev_cert = (
@@ -406,7 +406,7 @@ class OpenixCertStore:
                 error=str(err),
             )
 
-        remaining = (not_after - datetime.now(timezone.utc)).total_seconds() / 86400.0
+        remaining = (not_after - datetime.now(UTC)).total_seconds() / 86400.0
         days_left = max(0, int(remaining))
         needs_renewal = remaining <= DEFAULT_CERT_RENEW_BEFORE_DAYS
         return CertStatus(

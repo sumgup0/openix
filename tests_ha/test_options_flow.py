@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 import socket
 from unittest.mock import AsyncMock, patch
 
@@ -69,7 +69,7 @@ async def test_the_certificate_summary_says_how_long_it_is_valid(
     hass: HomeAssistant, installation
 ) -> None:
     entry, hub = installation
-    not_after = datetime.now(timezone.utc) + timedelta(days=40)
+    not_after = datetime.now(UTC) + timedelta(days=40)
     status = CertStatus(
         mode="relay",
         hostname="openix.example.com",

@@ -636,7 +636,7 @@ def create_app(state: RelayState | None = None) -> web.Application:
             ref = secrets.token_hex(8)
             _LOGGER.warning("Issuance failed for %s (ref %s): %s", hostname, ref, err)
             return _upstream_failure(ref)
-        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+        except (TimeoutError, aiohttp.ClientError) as err:
             ref = secrets.token_hex(8)
             _LOGGER.warning(
                 "ACME server unreachable while issuing for %s (ref %s): %r", hostname, ref, err

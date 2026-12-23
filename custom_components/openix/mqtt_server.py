@@ -837,7 +837,7 @@ class OpenixMqttServer:
                         break
                     continue
 
-        except asyncio.TimeoutError:
+        except TimeoutError:
             reason = f"timed out after {idle_timeout:.0f}s idle"
             # A purifier that was bound gets one info line when it drops (below); only
             # sessions that never bound to a purifier are worth their own line here.
@@ -1203,7 +1203,7 @@ class OpenixMqttServer:
                     dev.writer.write(packet)
                     await dev.writer.drain()
                 return await asyncio.wait_for(fut, timeout=timeout_s)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 if dev.pending is pending:
                     dev.pending = None
                 _LOGGER.warning(

@@ -15,7 +15,7 @@ import hmac
 import json
 import secrets
 from collections.abc import Callable
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Any
 
 from aiohttp import web
@@ -76,7 +76,7 @@ class TestPKI:
     __test__ = False
 
     def __init__(self, root_cn: str = "Amazon Root CA 1", root_org: str = "Amazon") -> None:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         self.root_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         root_name = _name(root_cn, root_org)
         self.root = (
@@ -120,7 +120,7 @@ class TestPKI:
         san_names: list[str] | None = None,
         issuer: tuple[x509.Name, Any] | None = None,
     ) -> x509.Certificate:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         issuer_name, signer = issuer or (self.intermediate.subject, self.int_key)
         builder = (
             x509.CertificateBuilder()

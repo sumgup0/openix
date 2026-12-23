@@ -12,7 +12,7 @@ import stat
 import tempfile
 import threading
 from collections.abc import AsyncIterator
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from pathlib import Path
 from typing import Any
 
@@ -127,8 +127,8 @@ def _good(pki: TestPKI, **kwargs: Any) -> tuple[str, str]:
 def test_chain_via_amazon_intermediate_name_is_accepted_and_returns_validity(pki: TestPKI) -> None:
     chain, key = _good(pki)
     not_before, not_after = validate_c545_chain(chain, HOST, private_key_pem=key)
-    assert not_before < datetime.now(timezone.utc) < not_after
-    assert timedelta(days=44) < not_after - datetime.now(timezone.utc) <= timedelta(days=45)
+    assert not_before < datetime.now(UTC) < not_after
+    assert timedelta(days=44) < not_after - datetime.now(UTC) <= timedelta(days=45)
 
 
 def test_chain_shapes_leaf_only_and_leaf_plus_intermediate(pki: TestPKI) -> None:
@@ -180,7 +180,7 @@ def test_wrong_organisation_on_the_amazon_issuer_name_is_rejected() -> None:
 
 
 def test_self_signed_leaf_claiming_to_be_amazon_is_rejected() -> None:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     name = x509.Name(
         [
             x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Amazon"),
@@ -213,7 +213,7 @@ def test_expired_leaf_is_rejected_and_one_about_to_expire_is_not(pki: TestPKI) -
     assert exc.value.error_code == "cert_expired"
     soon, _ = _good(pki, days=0.01)  # about 14 minutes left
     _, not_after = validate_c545_chain(soon, HOST)
-    assert not_after > datetime.now(timezone.utc)
+    assert not_after > datetime.now(UTC)
 
 
 @pytest.mark.parametrize("asked", ["other.ox.test", "u-0123456789ab.ox.test.evil.example", ""])
@@ -241,7 +241,7 @@ def test_ip_san_does_not_count_as_hostname(pki: TestPKI) -> None:
     import ipaddress
 
     leaf_cert = pki.leaf(server_key().public_key(), HOST, with_san=False)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     ip_leaf = (
         x509.CertificateBuilder()
         .subject_name(leaf_cert.subject)
@@ -322,7 +322,7 @@ def test_generated_ca_is_a_25_year_path_length_zero_ca() -> None:
     assert ku.key_cert_sign and ku.crl_sign
     years = (ca.not_valid_after_utc - ca.not_valid_before_utc).days / 365
     assert 24.9 < years < 25.1
-    assert ca.not_valid_before_utc < datetime.now(timezone.utc)  # backdated: no clock-skew rejection
+    assert ca.not_valid_before_utc < datetime.now(UTC)  # backdated: no clock-skew rejection
     assert ca_key_pem.startswith("-----BEGIN PRIVATE KEY-----")
     key = serialization.load_pem_private_key(ca_key_pem.encode(), None)
     assert isinstance(key, rsa.RSAPrivateKey) and key.key_size == 2048
@@ -487,7 +487,7 @@ def test_status_of_a_fresh_certificate(pki: TestPKI) -> None:
     assert status.valid and not status.needs_renewal and status.error is None
     assert status.hostname == HOST and status.mode == CERT_MODE_RELAY
     assert status.days_remaining == 44  # floored: 44.99 days left
-    assert status.not_after is not None and status.not_after > datetime.now(timezone.utc)
+    assert status.not_after is not None and status.not_after > datetime.now(UTC)
 
 
 @pytest.mark.parametrize(
@@ -560,7 +560,7 @@ def test_manual_install_validates_stores_and_reports_status(pki: TestPKI) -> Non
     assert status.valid and status.mode == CERT_MODE_MANUAL and status.hostname == HOST
     assert backing.data["mode"] == CERT_MODE_MANUAL and backing.data["broker_host"] == HOST
     assert store.server_cert_pem.endswith("\n") and not store.server_cert_pem.endswith("\n\n")
-    assert datetime.fromisoformat(backing.data["not_after"]) > datetime.now(timezone.utc)
+    assert datetime.fromisoformat(backing.data["not_after"]) > datetime.now(UTC)
 
 
 def test_rejected_manual_certificate_changes_nothing(pki: TestPKI) -> None:
@@ -607,7 +607,7 @@ def test_relay_renewal_issues_when_there_is_no_certificate_yet(pki: TestPKI) -> 
     assert store.get_status().valid
     assert backing.data["server_cert_pem"] == store.server_cert_pem
     assert backing.data["relay_url"] == store._data["relay_url"]
-    assert datetime.fromisoformat(backing.data["not_after"]) > datetime.now(timezone.utc)
+    assert datetime.fromisoformat(backing.data["not_after"]) > datetime.now(UTC)
 
 
 def test_relay_renewal_is_skipped_while_the_certificate_is_fresh(pki: TestPKI) -> None:

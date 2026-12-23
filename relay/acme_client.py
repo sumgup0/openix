@@ -15,7 +15,7 @@ import json
 import random
 import re
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from typing import Any
 
 import aiohttp
@@ -210,10 +210,10 @@ def validate_c545_chain(fullchain_pem: str, expected_hostname: str) -> tuple[dat
         )
 
     not_before = getattr(leaf, "not_valid_before_utc", None) or leaf.not_valid_before.replace(
-        tzinfo=timezone.utc
+        tzinfo=UTC
     )
     not_after = getattr(leaf, "not_valid_after_utc", None) or leaf.not_valid_after.replace(
-        tzinfo=timezone.utc
+        tzinfo=UTC
     )
     return not_before, not_after
 

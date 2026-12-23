@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 import hashlib
 import hmac
 import json
@@ -224,12 +224,12 @@ def validate_c545_chain(
         )
 
     not_before = getattr(leaf, "not_valid_before_utc", None) or leaf.not_valid_before.replace(
-        tzinfo=timezone.utc
+        tzinfo=UTC
     )
     not_after = getattr(leaf, "not_valid_after_utc", None) or leaf.not_valid_after.replace(
-        tzinfo=timezone.utc
+        tzinfo=UTC
     )
-    if not_after <= datetime.now(timezone.utc):
+    if not_after <= datetime.now(UTC):
         raise CertProvisionError(
             f"Certificate expired on {not_after.isoformat()}.", error_code="cert_expired"
         )

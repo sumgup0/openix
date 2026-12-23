@@ -7,7 +7,7 @@ import contextlib
 import hashlib
 import json
 from collections.abc import AsyncIterator
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Any
 
 import aiohttp
@@ -108,8 +108,8 @@ def test_issue_certificate_full_flow_signs_the_leaf_for_our_key(pki: TestPKI) ->
     leaf = x509.load_pem_x509_certificates(result.fullchain_pem.encode())[0]
     assert leaf.public_key().public_numbers() == server_key().public_key().public_numbers()
     assert result.fullchain_pem.endswith("\n") and not result.fullchain_pem.endswith("\n\n")
-    assert timedelta(days=44) < result.not_after - datetime.now(timezone.utc) < timedelta(days=46)
-    assert result.not_before < datetime.now(timezone.utc)
+    assert timedelta(days=44) < result.not_after - datetime.now(UTC) < timedelta(days=46)
+    assert result.not_before < datetime.now(UTC)
     # account -> order -> finalize -> poll until valid -> download, each exactly once or more
     names = endpoints(fake)
     for step in ("new_account", "new_order", "finalize", "order", "cert"):
@@ -668,7 +668,7 @@ def test_relay_success_returns_a_certificate_for_the_derived_hostname(pki: TestP
     assert relay.issued_for == [result.hostname]
     leaf = x509.load_pem_x509_certificates(result.fullchain_pem.encode())[0]
     assert leaf.public_key().public_numbers() == server_key().public_key().public_numbers()
-    assert result.not_after > datetime.now(timezone.utc) + timedelta(days=44)
+    assert result.not_after > datetime.now(UTC) + timedelta(days=44)
 
 
 def test_relay_hostname_without_base_domain_is_used_normalised_in_the_csr(pki: TestPKI) -> None:
@@ -965,7 +965,7 @@ def test_relay_request_is_signed_and_csr_contains_only_the_public_key(pki: TestP
     assert csr.is_signature_valid
     assert csr.public_key().public_numbers() == server_key().public_key().public_numbers()
     assert result.hostname == relay.issued_for[0]
-    assert abs(body["timestamp"] - datetime.now(timezone.utc).timestamp()) < 30
+    assert abs(body["timestamp"] - datetime.now(UTC).timestamp()) < 30
 
 
 def test_build_rsa_csr_names_the_host_in_cn_and_san() -> None:

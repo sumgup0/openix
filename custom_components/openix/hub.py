@@ -6,7 +6,7 @@ import asyncio
 from collections import deque
 from collections.abc import Awaitable, Collection
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 import logging
 import re
 import secrets
@@ -101,7 +101,7 @@ _ID_MAC_RE = re.compile(r"([0-9A-Fa-f]{12})_")
 
 
 def _utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def _normalize_mac(value: str) -> str:
@@ -306,7 +306,7 @@ async def async_check_dns(hostname: str, expected_ip: str | None = None) -> DnsC
             timeout=5.0,
         )
         ips = sorted({str(item[4][0]) for item in infos if item[4]})
-    except asyncio.TimeoutError:
+    except TimeoutError:
         return DnsCheckResult(
             hostname=hostname,
             resolved_ips=[],
@@ -729,7 +729,7 @@ class OpenixHub:
     def _record_pairing_event(
         self, level: str, message: str, meta: dict[str, Any] | None = None
     ) -> None:
-        stamp = datetime.now(timezone.utc).strftime("%H:%M:%S")
+        stamp = datetime.now(UTC).strftime("%H:%M:%S")
         self._pairing_events.append(
             {"time": stamp, "level": level, "message": message, "meta": meta or {}}
         )

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 import json
 import re
 import struct
@@ -106,9 +106,7 @@ def note_seen_attribute(seen: set[str], key: object) -> None:
     """Remember an attribute name a purifier reported, within the bounds described above."""
     if not isinstance(key, str) or key in seen:
         return
-    if key in KNOWN_ATTRIBUTE_KEYS:
-        seen.add(key)
-    elif (
+    if key in KNOWN_ATTRIBUTE_KEYS or (
         ATTRIBUTE_KEY_RE.fullmatch(key)
         and len(seen - KNOWN_ATTRIBUTE_KEYS) < MAX_UNKNOWN_SEEN_ATTRIBUTES
     ):
@@ -588,7 +586,7 @@ def build_a211_command(
     model_id: str = "C545",
 ) -> bytes:
     """Build a verified Winix C545 A211 JSON command payload."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     snd_date = now.strftime("%Y%m%d%H%M%S") + f"{now.microsecond // 1000:03d}"
     payload = {
         "header": {"deviceId": device_id, "sndDate": snd_date},

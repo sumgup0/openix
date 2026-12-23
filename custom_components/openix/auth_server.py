@@ -275,7 +275,7 @@ class OpenixAuthServer:
         try:
             try:
                 raw_req = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=15.0)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 self._emit("warning", f"Pairing connection from {peer_ip} timed out waiting for HTTP request.")
                 return
             except asyncio.LimitOverrunError:

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 import json
 import os
 from pathlib import Path
@@ -54,7 +54,7 @@ class _MemoryStore:
 def _seed_test_server_cert(store: OpenixCertStore, host: str = "localhost") -> str:
     """Install a local RSA-2048 server cert directly into the test store for loopback TLS."""
     srv_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     subj = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, host)])
     cert = (
         x509.CertificateBuilder()
