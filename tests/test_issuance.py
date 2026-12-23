@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
 import hashlib
 import ssl
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from openix.certs import certificate_fingerprint, mint_purifier_credentials
@@ -271,7 +271,7 @@ def test_forgetting_a_purifier_drops_the_certificates_offered_to_it() -> None:
 
 class Clock:
     def __init__(self) -> None:
-        self.now = datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc)
+        self.now = datetime(2026, 12, 22, 10, 0, tzinfo=UTC)
 
     def __call__(self) -> datetime:
         return self.now

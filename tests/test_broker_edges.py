@@ -14,7 +14,18 @@ import ssl
 import time
 from typing import Any
 
+import openix.mqtt_server as mqtt_mod
 import pytest
+from openix.mqtt_server import (
+    OpenixCommandError,
+    OpenixDevice,
+    OpenixMqttServer,
+    PowerOutageSnapshot,
+    _configure_client_socket,
+    _extract_peer_cn,
+    _mac_from_cn,
+)
+from openix.protocol import PurifierState, build_mqtt_publish
 from stream_helpers import (
     DEV,
     FakeSock,
@@ -26,18 +37,6 @@ from stream_helpers import (
     settle,
     subscribe_packet,
 )
-
-import openix.mqtt_server as mqtt_mod
-from openix.mqtt_server import (
-    OpenixCommandError,
-    OpenixDevice,
-    OpenixMqttServer,
-    PowerOutageSnapshot,
-    _configure_client_socket,
-    _extract_peer_cn,
-    _mac_from_cn,
-)
-from openix.protocol import PurifierState, build_mqtt_publish
 
 PINGREQ, DISCONNECT = 12, 14
 PUBACK, PUBREC, PUBREL, PUBCOMP, UNSUBACK, PINGRESP, SUBACK = 4, 5, 6, 7, 11, 13, 9
@@ -221,7 +220,9 @@ def test_packet_ids_wrap_without_ever_being_zero() -> None:
 def test_seed_device_fills_gaps_without_overwriting_live_data() -> None:
     server = OpenixMqttServer(None)  # type: ignore[arg-type]
     saved = PurifierState(has_status=True, power=True, mode="manual", fan_speed="high")
-    dev = server.seed_device("d1", restored_state=saved, restore_after_power_loss=False, wifi_version="1", mcu_version="2")
+    dev = server.seed_device(
+        "d1", restored_state=saved, restore_after_power_loss=False, wifi_version="1", mcu_version="2"
+    )
     assert dev.state is saved and dev.state.has_status
     assert dev.link_lost_at is not None and dev.reachable  # startup grace for a saved live state
     assert not dev.restore_after_power_loss
@@ -264,7 +265,9 @@ async def test_connection_that_closes_before_connect_is_dropped_quietly(rig: Rig
 
 
 @scenario()
-async def test_silent_connection_is_dropped_after_the_connect_deadline(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_silent_connection_is_dropped_after_the_connect_deadline(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
     real = mqtt_mod.read_mqtt_packet
     asked: list[float] = []
 
@@ -527,9 +530,7 @@ def one_line_each(caplog: pytest.LogCaptureFixture, limit: int) -> list[str]:
     return messages
 
 
-@pytest.mark.parametrize(
-    "topic", ["evil\n2026-12-21 ERROR forged \x1b[31mline", "x" * 5000], ids=["newline", "long"]
-)
+@pytest.mark.parametrize("topic", ["evil\n2026-12-21 ERROR forged \x1b[31mline", "x" * 5000], ids=["newline", "long"])
 @scenario()
 async def test_a_rejected_topic_is_logged_escaped_and_bounded(
     rig: Rig, caplog: pytest.LogCaptureFixture, topic: str
@@ -640,9 +641,12 @@ async def test_certificate_name_supplies_mac_and_peer_details(rig: Rig) -> None:
         pytest.param(b'{"header": {"deviceId": "D"}, "values": 5}', id="values-not-a-dict"),
         pytest.param(b'{"header": {}, "values": {"deviceGroup": "Air01", "modelId": "C545"}}', id="no-device-id"),
         pytest.param(b'{"header": {"deviceId": "D"}, "values": {"modelId": "C545"}}', id="no-group"),
-        pytest.param(b'{"header": {"deviceId": "D"}, "values": {"deviceGroup": "Air01", "modelId": "C100"}}', id="other-model"),
         pytest.param(
-            b'{"header": {"deviceId": "OTHER"}, "values": {"deviceGroup": "Air01", "modelId": "C545", "apiNo": "A210", "attributes": {"A02": "1"}}}',
+            b'{"header": {"deviceId": "D"}, "values": {"deviceGroup": "Air01", "modelId": "C100"}}', id="other-model"
+        ),
+        pytest.param(
+            b'{"header": {"deviceId": "OTHER"}, "values": {"deviceGroup": "Air01", "modelId": "C545", '
+            b'"apiNo": "A210", "attributes": {"A02": "1"}}}',
             id="other-device-than-subscribed",
         ),
     ],
@@ -1039,7 +1043,11 @@ async def test_auto_powers_on_first_when_needed(rig: Rig, start: dict[str, str],
         # Auto but PlasmaWave must go off
         ({"A03": "01", "A07": "1"}, ("auto", "low", False), [("A02", "1"), ("A07", "0")]),
         # leave Auto for Manual, set the speed, then fix PlasmaWave
-        ({"A03": "01", "A07": "1"}, ("manual", "high", False), [("A02", "1"), ("A03", "02"), ("A04", "03"), ("A07", "0")]),
+        (
+            {"A03": "01", "A07": "1"},
+            ("manual", "high", False),
+            [("A02", "1"), ("A03", "02"), ("A04", "03"), ("A07", "0")],
+        ),
         # already Manual: no mode step
         ({"A03": "02", "A07": "1"}, ("manual", "high", True), [("A02", "1"), ("A04", "03")]),
         # Manual with an unusable remembered speed: still gets Manual, but no fan step
@@ -1121,7 +1129,9 @@ async def test_stop_survives_a_listener_that_fails_to_finish_closing(rig: Rig) -
 
 
 @scenario()
-async def test_close_aborts_a_socket_whose_peer_never_finishes_the_tls_shutdown(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_close_aborts_a_socket_whose_peer_never_finishes_the_tls_shutdown(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(mqtt_mod, "SOCKET_CLOSE_TIMEOUT_S", 0.05)
     writer = FakeWriter()
     writer.hang_on_close = True
@@ -1138,9 +1148,8 @@ async def test_close_aborts_a_socket_whose_peer_never_finishes_the_tls_shutdown(
 
 
 def test_starting_twice_keeps_the_same_listener_and_reload_swaps_it() -> None:
-    from test_servers_e2e import _MemoryStore, _seed_test_server_cert
-
     from openix.certs import OpenixCertStore
+    from test_servers_e2e import _MemoryStore, _seed_test_server_cert
 
     async def go() -> None:
         certs = OpenixCertStore(_MemoryStore())

@@ -8,7 +8,6 @@ import struct
 from typing import Any
 
 import pytest
-
 from openix.const import C545_DEFAULT_RATED_HOURS, FAN_OFF, MODE_AUTO
 from openix.protocol import (
     MAX_MQTT_PACKET_SIZE,
@@ -21,8 +20,8 @@ from openix.protocol import (
     build_a211_command,
     build_mqtt_connack,
     build_mqtt_pingresp,
-    build_mqtt_publish,
     build_mqtt_pubcomp,
+    build_mqtt_publish,
     build_mqtt_pubrec,
     build_mqtt_unsuback,
     parse_mqtt_connect,
@@ -145,8 +144,17 @@ def test_mqtt_string_with_invalid_utf8_is_replaced_not_fatal() -> None:
     assert off == 4 and "\ufffd" in text
 
 
-def _connect_body(proto: bytes = b"MQTT", level: int = 4, flags: int = 2, keepalive: int = 60, cid: bytes = b"c1") -> bytes:
-    return struct.pack("!H", len(proto)) + proto + bytes([level, flags]) + struct.pack("!H", keepalive) + struct.pack("!H", len(cid)) + cid
+def _connect_body(
+    proto: bytes = b"MQTT", level: int = 4, flags: int = 2, keepalive: int = 60, cid: bytes = b"c1"
+) -> bytes:
+    return (
+        struct.pack("!H", len(proto))
+        + proto
+        + bytes([level, flags])
+        + struct.pack("!H", keepalive)
+        + struct.pack("!H", len(cid))
+        + cid
+    )
 
 
 def test_connect_parsing_for_3_1_and_3_1_1() -> None:
@@ -185,7 +193,13 @@ def test_subscribe_with_several_topics_masks_reserved_qos_bits() -> None:
 
 @pytest.mark.parametrize(
     "body",
-    [b"", b"\x00", struct.pack("!H", 1) + b"\x00", struct.pack("!H", 1) + b"\x00\x03ab", struct.pack("!H", 1) + b"\x00\x01a"],
+    [
+        b"",
+        b"\x00",
+        struct.pack("!H", 1) + b"\x00",
+        struct.pack("!H", 1) + b"\x00\x03ab",
+        struct.pack("!H", 1) + b"\x00\x01a",
+    ],
     ids=["empty", "one-byte", "dangling-length", "truncated-topic", "missing-qos"],
 )
 def test_malformed_subscribe_is_a_value_error(body: bytes) -> None:
@@ -267,9 +281,20 @@ def test_is_sleep_needs_power() -> None:
 
 def test_state_roundtrips_through_storage() -> None:
     state = PurifierState(
-        has_status=True, power=True, mode="manual", fan_speed="turbo", plasmawave=True,
-        air_quality="fair", air_quality_raw=3, ambient_light=120, filter_hours=77, rated_hours=5000,
-        wifi_version="1.2", mcu_version="3.4", indicator_code="7", last_reported=1234.5,
+        has_status=True,
+        power=True,
+        mode="manual",
+        fan_speed="turbo",
+        plasmawave=True,
+        air_quality="fair",
+        air_quality_raw=3,
+        ambient_light=120,
+        filter_hours=77,
+        rated_hours=5000,
+        wifi_version="1.2",
+        mcu_version="3.4",
+        indicator_code="7",
+        last_reported=1234.5,
     )
     restored = PurifierState.from_dict(json.loads(json.dumps(state.to_dict())))
     assert restored == PurifierState(**{**state.__dict__, "error_code": None, "last_command_latency_ms": None})
@@ -282,9 +307,13 @@ def test_from_dict_of_an_empty_snapshot_is_the_default_state() -> None:
 @pytest.mark.parametrize(
     ("field", "bad"),
     [
-        ("mode", "turbo"), ("mode", 5), ("mode", None),
-        ("fan_speed", "ludicrous"), ("fan_speed", 3),
-        ("air_quality", "excellent"), ("air_quality", 1),
+        ("mode", "turbo"),
+        ("mode", 5),
+        ("mode", None),
+        ("fan_speed", "ludicrous"),
+        ("fan_speed", 3),
+        ("air_quality", "excellent"),
+        ("air_quality", 1),
     ],
 )
 def test_from_dict_replaces_unknown_enum_values_with_safe_defaults(field: str, bad: Any) -> None:
@@ -360,7 +389,21 @@ def test_unknown_api_numbers_change_nothing() -> None:
 def test_a210_partial_reports_keep_unmentioned_fields_and_off_forces_fan_off() -> None:
     state = PurifierState()
     matched = apply_winix_event(
-        state, "A210", {"A02": "1", "A03": "02", "A04": "03", "A07": "1", "A05": "ind", "S07": "02", "S08": "40", "S14": "7", "A21": "10", "P01": "6000", "extra": 5}
+        state,
+        "A210",
+        {
+            "A02": "1",
+            "A03": "02",
+            "A04": "03",
+            "A07": "1",
+            "A05": "ind",
+            "S07": "02",
+            "S08": "40",
+            "S14": "7",
+            "A21": "10",
+            "P01": "6000",
+            "extra": 5,
+        },
     )
     assert matched["A04"] == "03" and "extra" not in matched  # only string attributes can confirm commands
     assert (state.power, state.mode, state.fan_speed, state.plasmawave) == (True, "manual", "high", True)
@@ -380,6 +423,10 @@ def test_a211_command_payload_shape() -> None:
     payload = json.loads(build_a211_command("dev-1", "Air01", "A02", "1"))
     assert payload["header"]["deviceId"] == "dev-1" and len(payload["header"]["sndDate"]) == 17
     assert payload["values"] == {
-        "apiNo": "A211", "apiGroup": "001", "deviceGroup": "Air01", "modelId": "C545", "attributes": {"A02": "1"},
+        "apiNo": "A211",
+        "apiGroup": "001",
+        "deviceGroup": "Air01",
+        "modelId": "C545",
+        "attributes": {"A02": "1"},
     }
     assert json.loads(build_a211_command("d", "g", "A03", "02", model_id="X"))["values"]["modelId"] == "X"

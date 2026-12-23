@@ -12,13 +12,10 @@ import socket
 import ssl
 import threading
 import time
-from types import SimpleNamespace
 from typing import Any
 
-import pytest
-from stream_helpers import FakeWriter
-
 import openix.auth_server as auth_mod
+import pytest
 from openix.auth_server import (
     OpenixAuthServer,
     Refusal,
@@ -26,6 +23,7 @@ from openix.auth_server import (
     _http_json_response,
     _printable,
 )
+from stream_helpers import FakeWriter
 
 MAC = "AABBCC112233"
 
@@ -129,7 +127,7 @@ def test_mac_formatting_and_json_responses() -> None:
 def test_request_line_without_a_path_is_a_400(raw: bytes) -> None:
     async def go() -> None:
         srv, events, _ = make_server()
-        writer, status, headers, body = await exchange(srv, raw)
+        writer, status, _headers, body = await exchange(srv, raw)
         assert status == 400 and body == {"error": "malformed request"}
         assert writer.closed and not srv._active_writers and not events.items
 
@@ -139,7 +137,7 @@ def test_request_line_without_a_path_is_a_400(raw: bytes) -> None:
 @pytest.mark.parametrize("method", ["POST", "PUT", "DELETE", "HEAD", "OPTIONS"])
 def test_only_get_is_served(method: str) -> None:
     async def go() -> None:
-        srv, events, certs = make_server()
+        srv, _events, certs = make_server()
         writer, status, _h, body = await exchange(srv, f"{method} /auth/register/token/{MAC} HTTP/1.1\r\n\r\n".encode())
         assert status == 405 and body == {"error": "GET only"}
         assert not srv._tokens and not certs.minted  # a refused request must not have side effects
@@ -214,7 +212,14 @@ def test_client_that_never_finishes_its_request_is_cut_off(monkeypatch: pytest.M
 def test_unknown_paths_are_404_and_logged_sanitised() -> None:
     async def go() -> None:
         srv, events, _ = make_server()
-        for path in ("/", "/auth", f"/auth/register/token/{MAC[:-1]}", f"/auth/register/token/{MAC}Z", "/auth/register/token/%41ABBCC112233", f"/auth/register/auth/{MAC}/abc"):
+        for path in (
+            "/",
+            "/auth",
+            f"/auth/register/token/{MAC[:-1]}",
+            f"/auth/register/token/{MAC}Z",
+            "/auth/register/token/%41ABBCC112233",
+            f"/auth/register/auth/{MAC}/abc",
+        ):
             _w, status, _h, body = await exchange(srv, get(path))
             assert (status, body) == (404, {"error": "not found"}), path
         assert events.stages() == ["unknown_path"] * 6 and set(events.levels()) == {"warning"}
@@ -488,9 +493,7 @@ def test_an_issued_certificate_is_reported_before_the_purifier_gets_it() -> None
         srv, _events, _certs = make_server(on_issued=on_issued)
         token = await _token(srv)
         assert reported == []  # a token alone is not a certificate
-        _w, status, _headers, body = await exchange(
-            srv, get(f"/auth/register/auth/{MAC}/{token}"), writer=writer
-        )
+        _w, status, _headers, body = await exchange(srv, get(f"/auth/register/auth/{MAC}/{token}"), writer=writer)
         assert status == 200 and body["body"]["deviceCert"] == f"CERT-{MAC}"
         assert reported == [(MAC, "10.0.0.5", f"CERT-{MAC}", b"")]
 
@@ -572,9 +575,7 @@ def test_a_second_request_during_key_generation_is_refused() -> None:
 
         certs.mint_device_credentials = slow_mint  # type: ignore[method-assign]
         token = await _token(srv)
-        winner = asyncio.create_task(
-            srv._route_request(f"/auth/register/auth/{MAC}/{token}", "10.0.0.5")
-        )
+        winner = asyncio.create_task(srv._route_request(f"/auth/register/auth/{MAC}/{token}", "10.0.0.5"))
         await asyncio.to_thread(started.wait, 5)
         for path in (f"/auth/register/token/{MAC}", f"/auth/register/auth/{MAC}/{token}"):
             assert b"F100" in await srv._route_request(path, "10.0.0.6")

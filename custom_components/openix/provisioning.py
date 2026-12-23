@@ -12,12 +12,10 @@ from __future__ import annotations
 import hashlib
 import html
 import ipaddress
-import json
 import re
 from typing import NamedTuple
 
 from aiohttp import web
-
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.core import HomeAssistant
 
@@ -86,9 +84,7 @@ class HelperDigests(NamedTuple):
     ps1: str
 
 
-def helper_digests(
-    *, broker_host: str, auth_url: str, mqtt_port: int, key_required: bool
-) -> HelperDigests:
+def helper_digests(*, broker_host: str, auth_url: str, mqtt_port: int, key_required: bool) -> HelperDigests:
     """What the one-liners must find in the file they downloaded before they run it.
 
     The commands are shown by the logged-in wizard or the pairing page; the download may cross a
@@ -133,9 +129,7 @@ _PY_HASH_CHECK = (
 )
 
 
-def pair_commands(
-    ha_base: str, window_key: str | None = None, digests: HelperDigests | None = None
-) -> tuple[str, str]:
+def pair_commands(ha_base: str, window_key: str | None = None, digests: HelperDigests | None = None) -> tuple[str, str]:
     """One copy-paste command per OS: download the helper to a temp file and run it.
 
     With `digests` the download skips the certificate check and the file is run only if its
@@ -220,9 +214,7 @@ def _sh_single_quoted(value: str) -> str:
 # sends a hostname, IPv4 or bracketed IPv6 plus an optional port; anything else (quotes, $, `,
 # ;, spaces) has no business in a copy-paste shell command, so the page refuses to render it.
 _HOST_LABEL = r"[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?"
-_SAFE_HOST_RE = re.compile(
-    rf"(?:{_HOST_LABEL}(?:\.{_HOST_LABEL})*\.?|\[(?P<ipv6>[0-9A-Fa-f:.]+)\])(?::[0-9]{{1,5}})?"
-)
+_SAFE_HOST_RE = re.compile(rf"(?:{_HOST_LABEL}(?:\.{_HOST_LABEL})*\.?|\[(?P<ipv6>[0-9A-Fa-f:.]+)\])(?::[0-9]{{1,5}})?")
 
 
 def is_safe_host(host: str) -> bool:
@@ -991,7 +983,7 @@ if __name__ == "__main__":
 '''
 
 
-_PS1_TEMPLATE = r'''# Openix Guided Winix C545 Pairer for Windows (zero installs - built-in PowerShell/.NET)
+_PS1_TEMPLATE = r"""# Openix Guided Winix C545 Pairer for Windows (zero installs - built-in PowerShell/.NET)
 # Steps:
 #   1. Run:  powershell -ExecutionPolicy Bypass -File .\openix_pair.ps1
 #   2. Hold the Wi-Fi button on your Winix C545 for 3 seconds, even if its light already blinks.
@@ -1591,7 +1583,7 @@ try {
 }
 
 Finish-Pairing $baseline $Mac $loggedBefore
-'''
+"""
 
 
 def _ps_single_quoted(value: str) -> str:
@@ -1783,9 +1775,7 @@ class OpenixPairPageView(HomeAssistantView):
             if hub.cert_store.broker_host
             else None
         )
-        mac_cmd, win_cmd = pair_commands(
-            ha_base, _KEY_PLACEHOLDER if key_required else None, digests
-        )
+        mac_cmd, win_cmd = pair_commands(ha_base, _KEY_PLACEHOLDER if key_required else None, digests)
         # Over plain http (Home Assistant's LAN default) this page travels unencrypted. The commands
         # carry the hash of the script they download, but they arrive with the page, so integrity
         # cannot be fixed in-band; pairing must still work there, so say so. Over https the server

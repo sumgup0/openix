@@ -11,10 +11,11 @@ Runs four local listeners simultaneously on a host reachable from the purifier:
                   minimal MQTT 3.1.1 broker logging CONNECT/SUBSCRIBE/PUBLISH.
   - MQTT  :1883   Plain TCP MQTT 3.1.1 broker logging everything.
 
-Generates ephemeral RSA-2048 CA + server cert into --cert-dir (never committed).
+Generates an RSA-2048 CA + server cert into --cert-dir on the first run and reuses them.
 """
 
 import argparse
+import contextlib
 import datetime
 import email.utils
 import json
@@ -25,6 +26,7 @@ import struct
 import subprocess
 import threading
 import time
+from pathlib import Path
 
 
 def ts() -> str:
@@ -50,19 +52,50 @@ def ensure_certs(cert_dir: str, bind_ip: str, extra_dns: list[str]) -> tuple[str
 
     if not (os.path.exists(ca_crt) and os.path.exists(srv_crt) and os.path.exists(srv_key)):
         log("CERT", f"Generating RSA-2048 local CA + server cert for IP:{bind_ip} DNS:{extra_dns}")
-        subprocess.run([
-            "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-            "-keyout", ca_key, "-out", ca_crt, "-days", "3650",
-            "-subj", "/C=US/O=OpenixLocal/CN=Openix Local Root CA",
-            "-addext", "basicConstraints=critical,CA:TRUE",
-            "-addext", "keyUsage=critical,keyCertSign,cRLSign",
-        ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(
+            [
+                "openssl",
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-keyout",
+                ca_key,
+                "-out",
+                ca_crt,
+                "-days",
+                "3650",
+                "-subj",
+                "/C=US/O=OpenixLocal/CN=Openix Local Root CA",
+                "-addext",
+                "basicConstraints=critical,CA:TRUE",
+                "-addext",
+                "keyUsage=critical,keyCertSign,cRLSign",
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
 
-        subprocess.run([
-            "openssl", "req", "-newkey", "rsa:2048", "-nodes",
-            "-keyout", srv_key, "-out", srv_csr,
-            "-subj", f"/C=US/O=OpenixLocal/CN={bind_ip}",
-        ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(
+            [
+                "openssl",
+                "req",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-keyout",
+                srv_key,
+                "-out",
+                srv_csr,
+                "-subj",
+                f"/C=US/O=OpenixLocal/CN={bind_ip}",
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
 
         san_items = [f"IP:{bind_ip}", f"DNS:{bind_ip}"] + [f"DNS:{d}" for d in extra_dns]
         with open(ext_cfg, "w") as f:
@@ -73,32 +106,79 @@ def ensure_certs(cert_dir: str, bind_ip: str, extra_dns: list[str]) -> tuple[str
                 f"subjectAltName={','.join(san_items)}\n"
             )
 
-        subprocess.run([
-            "openssl", "x509", "-req", "-in", srv_csr,
-            "-CA", ca_crt, "-CAkey", ca_key, "-CAcreateserial",
-            "-out", srv_crt, "-days", "3650", "-sha256",
-            "-extfile", ext_cfg,
-        ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(
+            [
+                "openssl",
+                "x509",
+                "-req",
+                "-in",
+                srv_csr,
+                "-CA",
+                ca_crt,
+                "-CAkey",
+                ca_key,
+                "-CAcreateserial",
+                "-out",
+                srv_crt,
+                "-days",
+                "3650",
+                "-sha256",
+                "-extfile",
+                ext_cfg,
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
 
     if not (os.path.exists(cli_crt) and os.path.exists(cli_key)):
         log("CERT", "Generating RSA-2048 local device client cert")
-        subprocess.run([
-            "openssl", "req", "-newkey", "rsa:2048", "-nodes",
-            "-keyout", cli_key, "-out", cli_csr,
-            "-subj", "/C=US/O=OpenixLocal/CN=openix-device",
-        ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(
+            [
+                "openssl",
+                "req",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-keyout",
+                cli_key,
+                "-out",
+                cli_csr,
+                "-subj",
+                "/C=US/O=OpenixLocal/CN=openix-device",
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
         with open(cli_ext_cfg, "w") as f:
             f.write(
-                "basicConstraints=CA:FALSE\n"
-                "keyUsage=digitalSignature,keyEncipherment\n"
-                "extendedKeyUsage=clientAuth\n"
+                "basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=clientAuth\n"
             )
-        subprocess.run([
-            "openssl", "x509", "-req", "-in", cli_csr,
-            "-CA", ca_crt, "-CAkey", ca_key, "-CAcreateserial",
-            "-out", cli_crt, "-days", "3650", "-sha256",
-            "-extfile", cli_ext_cfg,
-        ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(
+            [
+                "openssl",
+                "x509",
+                "-req",
+                "-in",
+                cli_csr,
+                "-CA",
+                ca_crt,
+                "-CAkey",
+                ca_key,
+                "-CAcreateserial",
+                "-out",
+                cli_crt,
+                "-days",
+                "3650",
+                "-sha256",
+                "-extfile",
+                cli_ext_cfg,
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
 
     return ca_crt, srv_crt, srv_key, cli_crt, cli_key
 
@@ -127,7 +207,7 @@ def _read_http_request(conn: socket.socket) -> tuple[str, str, dict[str, str], b
     if sep < 0:
         return "", "", {}, bytes(buf)
     head_bytes = bytes(buf[:sep])
-    body = bytearray(buf[sep + 4:])
+    body = bytearray(buf[sep + 4 :])
     lines = head_bytes.decode("iso-8859-1", errors="replace").split("\r\n")
     parts = lines[0].split(" ") if lines else []
     method = parts[0] if len(parts) >= 1 else ""
@@ -146,7 +226,15 @@ def _read_http_request(conn: socket.socket) -> tuple[str, str, dict[str, str], b
     return method, path, headers, bytes(body)
 
 
-def handle_http_client(raw_sock: socket.socket, addr, ca_bytes: bytes, cli_crt_text: str, cli_key_text: str, tls_ctx: ssl.SSLContext | None, tag: str):
+def handle_http_client(
+    raw_sock: socket.socket,
+    addr,
+    ca_bytes: bytes,
+    cli_crt_text: str,
+    cli_key_text: str,
+    tls_ctx: ssl.SSLContext | None,
+    tag: str,
+):
     conn = raw_sock
     try:
         if tls_ctx is not None:
@@ -211,10 +299,8 @@ def handle_http_client(raw_sock: socket.socket, addr, ca_bytes: bytes, cli_crt_t
         conn.sendall(wire)
         log(tag, f"  -> Served {desc} in single write ({len(wire)} B total)")
         time.sleep(0.05)
-        try:
+        with contextlib.suppress(Exception):
             conn.shutdown(socket.SHUT_WR)
-        except Exception:
-            pass
         conn.settimeout(0.5)
         try:
             while conn.recv(256):
@@ -224,13 +310,19 @@ def handle_http_client(raw_sock: socket.socket, addr, ca_bytes: bytes, cli_crt_t
     except Exception as e:
         log(tag, f"Client {addr} ended: {type(e).__name__}: {e}")
     finally:
-        try:
+        with contextlib.suppress(Exception):
             conn.close()
-        except Exception:
-            pass
 
 
-def serve_http(bind_host: str, port: int, ca_bytes: bytes, cli_crt_text: str, cli_key_text: str, tls_ctx: ssl.SSLContext | None, tag: str):
+def serve_http(
+    bind_host: str,
+    port: int,
+    ca_bytes: bytes,
+    cli_crt_text: str,
+    cli_key_text: str,
+    tls_ctx: ssl.SSLContext | None,
+    tag: str,
+):
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind((bind_host, port))
@@ -293,7 +385,7 @@ def handle_mqtt_client(raw_sock: socket.socket, addr, tls_ctx: ssl.SSLContext | 
                 conn.sendall(b"\x20\x02\x00\x00")  # CONNACK accepted
             elif pkt_type == 3:  # PUBLISH
                 tlen = struct.unpack_from(">H", payload, 0)[0]
-                topic = payload[2:2 + tlen].decode("utf-8", errors="replace")
+                topic = payload[2 : 2 + tlen].decode("utf-8", errors="replace")
                 off = 2 + tlen
                 qos = (flags >> 1) & 3
                 pkt_id = None
@@ -310,7 +402,7 @@ def handle_mqtt_client(raw_sock: socket.socket, addr, tls_ctx: ssl.SSLContext | 
                 topics = []
                 while off < len(payload):
                     tlen = struct.unpack_from(">H", payload, off)[0]
-                    t = payload[off + 2:off + 2 + tlen].decode("utf-8", errors="replace")
+                    t = payload[off + 2 : off + 2 + tlen].decode("utf-8", errors="replace")
                     qos = payload[off + 2 + tlen]
                     topics.append((t, qos))
                     off += 3 + tlen
@@ -325,10 +417,8 @@ def handle_mqtt_client(raw_sock: socket.socket, addr, tls_ctx: ssl.SSLContext | 
     except Exception as e:
         log(tag, f"Client {addr} ended: {type(e).__name__}: {e}")
     finally:
-        try:
+        with contextlib.suppress(Exception):
             conn.close()
-        except Exception:
-            pass
 
 
 def serve_mqtt(bind_host: str, port: int, tls_ctx: ssl.SSLContext | None, tag: str):
@@ -346,23 +436,34 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Openix Local Provisioning + MQTT Test Server")
     ap.add_argument("--bind", default="0.0.0.0")
     ap.add_argument("--ip", required=True, help="IP placed in server cert SAN (e.g. 192.168.4.1)")
-    ap.add_argument("--dns", action="append", default=["us.api.winix-iot.com", "aw8th5c7y0s10-ats.iot.us-east-1.amazonaws.com"])
-    ap.add_argument("--cert-dir", default="/tmp/openix_certs")
+    ap.add_argument(
+        "--dns", action="append", default=["us.api.winix-iot.com", "aw8th5c7y0s10-ats.iot.us-east-1.amazonaws.com"]
+    )
+    ap.add_argument("--cert-dir", help="Directory for the generated certs (default: ~/.openix-lab/provision)")
     ap.add_argument("--http-port", type=int, default=18080)
     ap.add_argument("--https-port", type=int, default=18443)
     ap.add_argument("--mqtts-port", type=int, default=18883)
     ap.add_argument("--mqtt-port", type=int, default=1883)
     args = ap.parse_args()
 
-    ca_crt, srv_crt, srv_key, cli_crt, cli_key = ensure_certs(args.cert_dir, args.ip, args.dns)
-    ca_bytes = open(ca_crt, "rb").read()
-    cli_crt_text = open(cli_crt, "r").read()
-    cli_key_text = open(cli_key, "r").read()
+    cert_dir = args.cert_dir or Path.home() / ".openix-lab" / "provision"
+    ca_crt, srv_crt, srv_key, cli_crt, cli_key = ensure_certs(cert_dir, args.ip, args.dns)
+    ca_bytes = Path(ca_crt).read_bytes()
+    cli_crt_text = Path(cli_crt).read_text()
+    cli_key_text = Path(cli_key).read_text()
     tls_ctx = make_tls_ctx(ca_crt, srv_crt, srv_key)
 
     threads = [
-        threading.Thread(target=serve_http, args=(args.bind, args.http_port, ca_bytes, cli_crt_text, cli_key_text, None, "HTTP"), daemon=True),
-        threading.Thread(target=serve_http, args=(args.bind, args.https_port, ca_bytes, cli_crt_text, cli_key_text, tls_ctx, "HTTPS"), daemon=True),
+        threading.Thread(
+            target=serve_http,
+            args=(args.bind, args.http_port, ca_bytes, cli_crt_text, cli_key_text, None, "HTTP"),
+            daemon=True,
+        ),
+        threading.Thread(
+            target=serve_http,
+            args=(args.bind, args.https_port, ca_bytes, cli_crt_text, cli_key_text, tls_ctx, "HTTPS"),
+            daemon=True,
+        ),
         threading.Thread(target=serve_mqtt, args=(args.bind, args.mqtts_port, tls_ctx, "MQTTS"), daemon=True),
         threading.Thread(target=serve_mqtt, args=(args.bind, args.mqtt_port, None, "MQTT"), daemon=True),
     ]

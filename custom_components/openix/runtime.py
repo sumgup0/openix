@@ -6,7 +6,7 @@ Assistant) can import `provisioning.py`, which looks the hub up for its HTTP vie
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, TypeAlias
+from typing import TYPE_CHECKING
 
 from .const import DOMAIN
 
@@ -16,8 +16,8 @@ if TYPE_CHECKING:
 
     from .hub import OpenixHub
 
-# A string alias: the names above only need to exist for type checkers, not at run time.
-OpenixConfigEntry: TypeAlias = "ConfigEntry[OpenixHub]"
+# Evaluated lazily: the names above only need to exist for type checkers, not at run time.
+type OpenixConfigEntry = ConfigEntry[OpenixHub]
 
 
 def get_loaded_hub(hass: HomeAssistant) -> OpenixHub | None:

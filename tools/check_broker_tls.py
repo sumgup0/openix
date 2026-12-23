@@ -3,10 +3,9 @@
 
 import argparse
 import hashlib
-from pathlib import Path
 import ssl
 import subprocess
-
+from pathlib import Path
 
 # SHA-256 of the DER certificate, not of its PEM text. See docs/research.md.
 AMAZON_ROOT_CA_1 = "8ecde6884f3d87b1125ba31ac3fcb13d7016de7f57cc904fe1cb97c6ae98196e"
@@ -22,9 +21,7 @@ def amazon_root() -> bytes:
 
 
 def check(hostname: str, chain: Path, key: Path, root: bytes) -> str:
-    usage = subprocess.check_output(
-        ["openssl", "x509", "-in", str(chain), "-noout", "-ext", "keyUsage"], text=True
-    )
+    usage = subprocess.check_output(["openssl", "x509", "-in", str(chain), "-noout", "-ext", "keyUsage"], text=True)
     if "Key Encipherment" not in usage:
         raise ValueError("server certificate lacks Key Encipherment for static RSA")
 

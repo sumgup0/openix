@@ -15,7 +15,7 @@ Assistant's own 25-year Openix Local Device CA.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+import contextlib
 import json
 import logging
 import re
@@ -23,6 +23,7 @@ import secrets
 import ssl
 import string
 import time
+from collections.abc import Awaitable, Callable
 from typing import Any, NamedTuple
 
 from .certs import OpenixCertStore
@@ -52,9 +53,7 @@ _MAX_PENDING_TOKENS = 64  # LAN noise must not be able to grow the token table w
 # one router with a stale attempt each. No client certificate is asked for here, so a finished
 # handshake proves nothing; what frees those connections is the 15 s request timeout and, for a
 # client that got its answer but never closes, `SOCKET_CLOSE_TIMEOUT_S` (asyncio waits 30 s).
-AUTH_LIMITS = ListenerLimits(
-    connections=32, connections_per_host=16, handshakes=16, handshakes_per_host=8
-)
+AUTH_LIMITS = ListenerLimits(connections=32, connections_per_host=16, handshakes=16, handshakes_per_host=8)
 
 
 def new_window_key() -> str:
@@ -223,10 +222,8 @@ class OpenixAuthServer:
             self._active_writers.clear()
             if tasks:
                 await asyncio.wait(tasks, timeout=SOCKET_CLOSE_TIMEOUT_S)
-            try:
+            with contextlib.suppress(Exception):
                 await asyncio.wait_for(server.wait_closed(), timeout=2.0)
-            except Exception:  # noqa: BLE001
-                pass
             self._emit("info", "Local pairing server closed.", None)
 
     async def async_reload_tls(self) -> None:
@@ -266,16 +263,14 @@ class OpenixAuthServer:
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
 
-    async def _handle_client(
-        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
-    ) -> None:
+    async def _handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         self._active_writers.add(writer)
         peer = writer.get_extra_info("peername")
         peer_ip = peer[0] if isinstance(peer, tuple) and peer else "unknown"
         try:
             try:
                 raw_req = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=15.0)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 self._emit("warning", f"Pairing connection from {peer_ip} timed out waiting for HTTP request.")
                 return
             except asyncio.LimitOverrunError:
@@ -293,9 +288,7 @@ class OpenixAuthServer:
                 return
             method, path = parts[0].upper(), parts[1].split("?", 1)[0]
             if method != "GET":
-                writer.write(
-                    _http_json_response(405, "Method Not Allowed", {"error": "GET only"})
-                )
+                writer.write(_http_json_response(405, "Method Not Allowed", {"error": "GET only"}))
                 await writer.drain()
                 return
 
@@ -309,7 +302,11 @@ class OpenixAuthServer:
                     _http_json_response(
                         500,
                         "Internal Server Error",
-                        {"headers": {"resultCode": "F500", "resultMessage": "internal error"}, "body": {}, "statusCode": 500},
+                        {
+                            "headers": {"resultCode": "F500", "resultMessage": "internal error"},
+                            "body": {},
+                            "statusCode": 500,
+                        },
                     )
                 )
                 await writer.drain()
@@ -451,9 +448,7 @@ class OpenixAuthServer:
                 self._on_minting(mac_upper, peer_ip)
             # RSA-2048 key generation takes 0.1-2+ s: never on the event loop (it would stall the
             # MQTT broker and every other purifier's handshake while a unit is pairing).
-            device_cert_pem, private_key_pem = await asyncio.to_thread(
-                self._certs.mint_device_credentials, mac_upper
-            )
+            device_cert_pem, private_key_pem = await asyncio.to_thread(self._certs.mint_device_credentials, mac_upper)
             # It may have connected meanwhile with the certificate from an earlier request
             if self._refused(mac_upper, peer_ip):
                 return _rejected_response()
@@ -470,7 +465,9 @@ class OpenixAuthServer:
             resp_bytes = _http_json_response(200, "OK", payload)
             self._emit(
                 "info",
-                f"Purifier {_format_mac(mac_upper)} ({peer_ip}) received local 25-year mTLS certificate ({len(resp_bytes)} B), requested{with_key or ' without a pairing key'} — waiting for MQTT connection...",
+                f"Purifier {_format_mac(mac_upper)} ({peer_ip}) received local 25-year mTLS certificate "
+                f"({len(resp_bytes)} B), requested{with_key or ' without a pairing key'} "
+                "— waiting for MQTT connection...",
                 {"stage": "cert_issued", "mac": mac_upper, "ip": peer_ip},
             )
             return resp_bytes
@@ -479,8 +476,6 @@ class OpenixAuthServer:
 
     @staticmethod
     async def _close_writer(writer: asyncio.StreamWriter) -> None:
-        try:
+        with contextlib.suppress(Exception):
             writer.close()
             await writer.wait_closed()
-        except Exception:  # noqa: BLE001
-            pass

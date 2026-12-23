@@ -1,4 +1,4 @@
-# Lint only. The tree has not been reformatted, so `ruff format` is not a gate yet.
+# CI requires both `ruff check` and `ruff format --check` to pass (.github/workflows/lint.yml).
 
 # The integration itself needs Python 3.14, but relay/Dockerfile runs 3.12. From py314 on,
 # `ruff format` also writes `except A, B:`, which older versions reject as a syntax error.

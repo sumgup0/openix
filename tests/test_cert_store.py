@@ -12,7 +12,7 @@ import stat
 import tempfile
 import threading
 from collections.abc import AsyncIterator
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +24,6 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
-
 from openix import acme as acme_mod
 from openix import certs as certs_mod
 from openix.acme import (
@@ -47,11 +46,11 @@ from pki_helpers import (
     FakeAcmeServer,
     FakeRelay,
     TestPKI,
+    key_pem,
     ok_json,
     ok_text,
     other_key,
     pem,
-    key_pem,
     server_key,
 )
 
@@ -127,8 +126,8 @@ def _good(pki: TestPKI, **kwargs: Any) -> tuple[str, str]:
 def test_chain_via_amazon_intermediate_name_is_accepted_and_returns_validity(pki: TestPKI) -> None:
     chain, key = _good(pki)
     not_before, not_after = validate_c545_chain(chain, HOST, private_key_pem=key)
-    assert not_before < datetime.now(timezone.utc) < not_after
-    assert timedelta(days=44) < not_after - datetime.now(timezone.utc) <= timedelta(days=45)
+    assert not_before < datetime.now(UTC) < not_after
+    assert timedelta(days=44) < not_after - datetime.now(UTC) <= timedelta(days=45)
 
 
 def test_chain_shapes_leaf_only_and_leaf_plus_intermediate(pki: TestPKI) -> None:
@@ -162,7 +161,9 @@ def test_root_recognised_by_fingerprint_for_self_signed_and_cross_signed_shapes(
     validate_c545_chain(chain, HOST)
     # The same fingerprint without the root in the chain gives nothing to match
     with pytest.raises(CertProvisionError):
-        validate_c545_chain(nameless.fullchain(nameless.leaf(server_key().public_key(), HOST), include_root=False), HOST)
+        validate_c545_chain(
+            nameless.fullchain(nameless.leaf(server_key().public_key(), HOST), include_root=False), HOST
+        )
 
 
 def test_chain_to_a_different_root_is_rejected(pki: TestPKI) -> None:
@@ -180,7 +181,7 @@ def test_wrong_organisation_on_the_amazon_issuer_name_is_rejected() -> None:
 
 
 def test_self_signed_leaf_claiming_to_be_amazon_is_rejected() -> None:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     name = x509.Name(
         [
             x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Amazon"),
@@ -196,9 +197,7 @@ def test_self_signed_leaf_claiming_to_be_amazon_is_rejected() -> None:
         .not_valid_before(now - timedelta(days=1))
         .not_valid_after(now + timedelta(days=30))
         .add_extension(x509.SubjectAlternativeName([x509.DNSName(HOST)]), critical=False)
-        .add_extension(
-            x509.KeyUsage(True, False, True, False, False, False, False, False, False), critical=True
-        )
+        .add_extension(x509.KeyUsage(True, False, True, False, False, False, False, False, False), critical=True)
         .sign(server_key(), hashes.SHA256())
     )
     with pytest.raises(CertProvisionError) as exc:
@@ -213,7 +212,7 @@ def test_expired_leaf_is_rejected_and_one_about_to_expire_is_not(pki: TestPKI) -
     assert exc.value.error_code == "cert_expired"
     soon, _ = _good(pki, days=0.01)  # about 14 minutes left
     _, not_after = validate_c545_chain(soon, HOST)
-    assert not_after > datetime.now(timezone.utc)
+    assert not_after > datetime.now(UTC)
 
 
 @pytest.mark.parametrize("asked", ["other.ox.test", "u-0123456789ab.ox.test.evil.example", ""])
@@ -241,7 +240,7 @@ def test_ip_san_does_not_count_as_hostname(pki: TestPKI) -> None:
     import ipaddress
 
     leaf_cert = pki.leaf(server_key().public_key(), HOST, with_san=False)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     ip_leaf = (
         x509.CertificateBuilder()
         .subject_name(leaf_cert.subject)
@@ -281,7 +280,9 @@ def test_leaf_without_key_encipherment_is_rejected(pki: TestPKI, leaf: dict[str,
     assert exc.value.error_code == "cert_no_key_encipherment"
 
 
-@pytest.mark.parametrize("text", ["", "   \n", "not a certificate", "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"])
+@pytest.mark.parametrize(
+    "text", ["", "   \n", "not a certificate", "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"]
+)
 def test_unparseable_pem_is_rejected(text: str) -> None:
     with pytest.raises(CertProvisionError) as exc:
         validate_c545_chain(text, HOST)
@@ -322,7 +323,7 @@ def test_generated_ca_is_a_25_year_path_length_zero_ca() -> None:
     assert ku.key_cert_sign and ku.crl_sign
     years = (ca.not_valid_after_utc - ca.not_valid_before_utc).days / 365
     assert 24.9 < years < 25.1
-    assert ca.not_valid_before_utc < datetime.now(timezone.utc)  # backdated: no clock-skew rejection
+    assert ca.not_valid_before_utc < datetime.now(UTC)  # backdated: no clock-skew rejection
     assert ca_key_pem.startswith("-----BEGIN PRIVATE KEY-----")
     key = serialization.load_pem_private_key(ca_key_pem.encode(), None)
     assert isinstance(key, rsa.RSAPrivateKey) and key.key_size == 2048
@@ -373,9 +374,10 @@ def test_every_minted_credential_is_unique() -> None:
     first = mint_purifier_credentials(ca_pem, ca_key_pem, "AABBCC112233")
     second = mint_purifier_credentials(ca_pem, ca_key_pem, "AABBCC112233")
     assert first[1] != second[1]
-    assert x509.load_pem_x509_certificate(first[0].encode()).serial_number != x509.load_pem_x509_certificate(
-        second[0].encode()
-    ).serial_number
+    assert (
+        x509.load_pem_x509_certificate(first[0].encode()).serial_number
+        != x509.load_pem_x509_certificate(second[0].encode()).serial_number
+    )
 
 
 # ============================================================ store: load / persist
@@ -487,7 +489,7 @@ def test_status_of_a_fresh_certificate(pki: TestPKI) -> None:
     assert status.valid and not status.needs_renewal and status.error is None
     assert status.hostname == HOST and status.mode == CERT_MODE_RELAY
     assert status.days_remaining == 44  # floored: 44.99 days left
-    assert status.not_after is not None and status.not_after > datetime.now(timezone.utc)
+    assert status.not_after is not None and status.not_after > datetime.now(UTC)
 
 
 @pytest.mark.parametrize(
@@ -560,7 +562,7 @@ def test_manual_install_validates_stores_and_reports_status(pki: TestPKI) -> Non
     assert status.valid and status.mode == CERT_MODE_MANUAL and status.hostname == HOST
     assert backing.data["mode"] == CERT_MODE_MANUAL and backing.data["broker_host"] == HOST
     assert store.server_cert_pem.endswith("\n") and not store.server_cert_pem.endswith("\n\n")
-    assert datetime.fromisoformat(backing.data["not_after"]) > datetime.now(timezone.utc)
+    assert datetime.fromisoformat(backing.data["not_after"]) > datetime.now(UTC)
 
 
 def test_rejected_manual_certificate_changes_nothing(pki: TestPKI) -> None:
@@ -583,7 +585,9 @@ def test_rejected_manual_certificate_changes_nothing(pki: TestPKI) -> None:
 
 
 @contextlib.asynccontextmanager
-async def relay_env(pki: TestPKI, store: OpenixCertStore) -> AsyncIterator[tuple[FakeRelay, aiohttp.ClientSession, str]]:
+async def relay_env(
+    pki: TestPKI, store: OpenixCertStore
+) -> AsyncIterator[tuple[FakeRelay, aiohttp.ClientSession, str]]:
     relay = FakeRelay(pki, "ox.test")
     async with serving(relay.app) as base, aiohttp.ClientSession() as session:
         store._data["mode"] = CERT_MODE_RELAY
@@ -599,15 +603,15 @@ def test_relay_renewal_issues_when_there_is_no_certificate_yet(pki: TestPKI) -> 
             return await store.async_renew_if_needed(session), store, backing, relay
 
     renewed, store, backing, relay = run(go())
-    raw_pub = store._get_identity_key().public_key().public_bytes(
-        serialization.Encoding.Raw, serialization.PublicFormat.Raw
+    raw_pub = (
+        store._get_identity_key().public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
     )
     assert renewed is True and relay.issue_calls == 1
     assert store.broker_host == derive_relay_hostname(raw_pub, "ox.test")
     assert store.get_status().valid
     assert backing.data["server_cert_pem"] == store.server_cert_pem
     assert backing.data["relay_url"] == store._data["relay_url"]
-    assert datetime.fromisoformat(backing.data["not_after"]) > datetime.now(timezone.utc)
+    assert datetime.fromisoformat(backing.data["not_after"]) > datetime.now(UTC)
 
 
 def test_relay_renewal_is_skipped_while_the_certificate_is_fresh(pki: TestPKI) -> None:
@@ -750,7 +754,9 @@ def test_acme_provision_then_renew_reuses_the_saved_account_without_eab(pki: Tes
         backing = MemStore()
         store = await loaded(backing)
         async with acme_env(fake) as (session, directory):
-            await store.async_provision_aws_acme(session, HOST.upper(), directory, eab_kid="kid-1", eab_hmac=b64u(secret))
+            await store.async_provision_aws_acme(
+                session, HOST.upper(), directory, eab_kid="kid-1", eab_hmac=b64u(secret)
+            )
             assert store.mode == CERT_MODE_AWS_ACME and store.get_status().valid
             first = store.server_cert_pem
             # Pretend the certificate is about to expire, then renew the way the timer does
@@ -814,7 +820,7 @@ def test_failed_first_acme_order_still_saves_the_account_but_not_the_mode(pki: T
             await store.async_provision_aws_acme(session, HOST, directory)
         return store, backing
 
-    store, backing = run(go())
+    store, _backing = run(go())
     assert fake.accounts_created == 1  # the retry used the account saved by the failed attempt
     assert store.mode == CERT_MODE_AWS_ACME and store.get_status().valid
 
@@ -954,7 +960,9 @@ def test_certificate_for_another_key_is_refused_and_the_old_pair_stays(pki: Test
             await store.async_provision_aws_acme(session, HOST, directory)
             old = _pair(store._data)
             fake.new_order_status = "valid"
-            fake.preissue_for = serialization.load_pem_private_key(store.server_key_pem.encode("ascii"), None).public_key()
+            fake.preissue_for = serialization.load_pem_private_key(
+                store.server_key_pem.encode("ascii"), None
+            ).public_key()
             with pytest.raises(CertProvisionError) as exc:
                 await store.async_renew_if_needed(session, force=True)
             assert exc.value.error_code == "key_mismatch"
@@ -1110,7 +1118,7 @@ def test_renewal_cancelled_after_the_key_was_made_reuses_that_key_next_time(
     async def go() -> tuple[OpenixCertStore, FakeRelay]:
         store = await loaded()
         made_now = _counting_key_generator(monkeypatch)  # the first load's key is not counted
-        async with relay_env(pki, store) as (relay, session, base):
+        async with relay_env(pki, store) as (relay, session, _base):
             relay.issue_delay_s = 1.0
             task = asyncio.create_task(store.async_renew_if_needed(session, force=True))
             while relay.issue_calls < 1:
@@ -1129,9 +1137,7 @@ def test_renewal_cancelled_after_the_key_was_made_reuses_that_key_next_time(
     assert str(_public_numbers(store.server_key_pem).n) == made[0]
 
 
-def test_attempt_after_a_key_mismatch_uses_a_new_broker_key(
-    pki: TestPKI, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_attempt_after_a_key_mismatch_uses_a_new_broker_key(pki: TestPKI, monkeypatch: pytest.MonkeyPatch) -> None:
     """A certificate for another key means the CA holds an order this key cannot use: start over."""
     fake = FakeAcmeServer(pki)
     made: list[str] = []
@@ -1142,7 +1148,9 @@ def test_attempt_after_a_key_mismatch_uses_a_new_broker_key(
         async with acme_env(fake) as (session, directory):
             await store.async_provision_aws_acme(session, HOST, directory)
             fake.new_order_status = "valid"
-            fake.preissue_for = serialization.load_pem_private_key(store.server_key_pem.encode("ascii"), None).public_key()
+            fake.preissue_for = serialization.load_pem_private_key(
+                store.server_key_pem.encode("ascii"), None
+            ).public_key()
             with pytest.raises(CertProvisionError) as exc:
                 await store.async_renew_if_needed(session, force=True)
             assert exc.value.error_code == "key_mismatch"
@@ -1229,6 +1237,7 @@ def test_ssl_context_built_during_a_renewal_never_mixes_the_old_and_the_new_pair
 
 
 # ============================================================ renewal: manual
+
 
 def test_manual_mode_is_never_renewed_automatically_but_warns(pki: TestPKI, caplog: pytest.LogCaptureFixture) -> None:
     async def go() -> list[bool]:
@@ -1338,7 +1347,9 @@ async def _handshake(server_ctx: ssl.SSLContext, client_ctx: ssl.SSLContext) -> 
         await server.wait_closed()
 
 
-def _client(pki: TestPKI, *, tls: tuple[ssl.TLSVersion, ssl.TLSVersion], ciphers: str | None, cert: tuple[str, str] | None) -> ssl.SSLContext:
+def _client(
+    pki: TestPKI, *, tls: tuple[ssl.TLSVersion, ssl.TLSVersion], ciphers: str | None, cert: tuple[str, str] | None
+) -> ssl.SSLContext:
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.minimum_version, ctx.maximum_version = tls
     if ciphers:

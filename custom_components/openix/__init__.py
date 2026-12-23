@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 import ssl
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import aiohttp
@@ -34,11 +34,9 @@ from homeassistant.exceptions import (
     HomeAssistantError,
     ServiceValidationError,
 )
-from homeassistant.helpers import (
-    config_validation as cv,
-    device_registry as dr,
-    entity_registry as er,
-)
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_integration
@@ -92,13 +90,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     return True
 
 
-def _setup_error(
-    hass: HomeAssistant, hub: OpenixHub, err: Exception
-) -> ConfigEntryNotReady:
+def _setup_error(hass: HomeAssistant, hub: OpenixHub, err: Exception) -> ConfigEntryNotReady:
     """Translate a failed hub start into a retryable, readable setup error."""
-    if isinstance(
-        err, (CertProvisionError, aiohttp.ClientError, TimeoutError, ssl.SSLError)
-    ):
+    if isinstance(err, (CertProvisionError, aiohttp.ClientError, TimeoutError, ssl.SSLError)):
         key = "certificate_unavailable"
     elif isinstance(err, OSError):
         # Typically the MQTT port is taken; a repair issue appears if that persists
@@ -124,7 +118,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: OpenixConfigEntry) -> bo
     )
     try:
         await hub.async_start()
-    except Exception as err:  # noqa: BLE001
+    except Exception as err:
         await hub.async_stop()
         raise _setup_error(hass, hub, err) from err
     async_clear_start_failure(hass)
@@ -147,9 +141,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: OpenixConfigEntry) -> bo
         async def _on_stop(_event: Event) -> None:
             await hub.async_stop()
 
-        entry.async_on_unload(
-            hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _on_stop)
-        )
+        entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _on_stop))
         entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
 
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -208,18 +200,14 @@ def _register_services(hass: HomeAssistant) -> None:
     def _loaded_hub() -> OpenixHub:
         hub = get_loaded_hub(hass)
         if hub is None:
-            raise ServiceValidationError(
-                translation_domain=DOMAIN, translation_key="entry_not_loaded"
-            )
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="entry_not_loaded")
         return hub
 
     def _purifier_of(entity_id: str) -> str:
         """The device id of the purifier one of our entities belongs to."""
         ent = er.async_get(hass).async_get(entity_id)
         dev_entry = dr.async_get(hass).async_get(ent.device_id) if ent and ent.device_id else None
-        device_id = next(
-            (ident for dom, ident in dev_entry.identifiers if dom == DOMAIN), None
-        ) if dev_entry else None
+        device_id = next((ident for dom, ident in dev_entry.identifiers if dom == DOMAIN), None) if dev_entry else None
         if not device_id:
             raise ServiceValidationError(
                 translation_domain=DOMAIN,
@@ -266,24 +254,16 @@ def _register_services(hass: HomeAssistant) -> None:
         attr = str(call.data["attribute"]).strip()
         val = str(call.data["value"]).strip()
         if not attr or not val:
-            raise ServiceValidationError(
-                translation_domain=DOMAIN, translation_key="attribute_required"
-            )
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="attribute_required")
 
         device_id = _purifier_of(entity_id)
         try:
             confirmed = await hub.mqtt_server.async_send_command(device_id, attr, val)
         except ConnectionError as err:
-            raise HomeAssistantError(
-                translation_domain=DOMAIN, translation_key="device_offline"
-            ) from err
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="device_offline") from err
         if not confirmed:
-            raise HomeAssistantError(
-                translation_domain=DOMAIN, translation_key="command_not_confirmed"
-            )
-        _LOGGER.info(
-            "Openix send_attribute %s -> %s=%s (confirmed)", device_id, attr, val
-        )
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="command_not_confirmed")
+        _LOGGER.info("Openix send_attribute %s -> %s=%s (confirmed)", device_id, attr, val)
 
     async_register_admin_service(
         hass,
@@ -375,11 +355,7 @@ async def _async_add_resource(hass: HomeAssistant) -> None:
         integration = await async_get_integration(hass, DOMAIN)
         url = f"{CARD_URL}?v={integration.version}"
         existing = next(
-            (
-                item
-                for item in resources.async_items()
-                if item.get("url", "").split("?")[0] == CARD_URL
-            ),
+            (item for item in resources.async_items() if item.get("url", "").split("?")[0] == CARD_URL),
             None,
         )
         if existing is None:
@@ -388,5 +364,5 @@ async def _async_add_resource(hass: HomeAssistant) -> None:
         elif existing["url"] != url:
             await resources.async_update_item(existing["id"], {"url": url})
             _LOGGER.info("Updated Openix card resource to %s", url)
-    except Exception:  # noqa: BLE001
+    except Exception:
         _LOGGER.exception("Could not register Openix card resource")

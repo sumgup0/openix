@@ -3,22 +3,20 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
 import socket
 
 import pytest
-
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
-from homeassistant.helpers import area_registry as ar, device_registry as dr
+from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.translation import async_get_translations
+from openix_harness import FakePurifier, Pki, wait_for
 
 from custom_components.openix import async_remove_config_entry_device
 from custom_components.openix.const import DOMAIN
 from custom_components.openix.hub import OpenixHub
-
-from openix_harness import FakePurifier, Pki, wait_for
 
 NEW_MAC, NEW_ID = "112233445566", "112233445566_NEW0000001"
 NEXT_MAC, NEXT_ID = "665544332211", "665544332211_NEXT000001"
@@ -114,9 +112,7 @@ async def test_new_purifier_moves_the_wizard_to_naming_then_pair_another_then_fi
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "name_purifier"
 
-    result = await options.async_configure(
-        flow_id, {"name": "Bedroom purifier", "area": area.id}
-    )
+    result = await options.async_configure(flow_id, {"name": "Bedroom purifier", "area": area.id})
     assert result["type"] is FlowResultType.MENU
     assert result["step_id"] == "pair_next"
     device = _devices(hass, config_entry)[NEW_ID]
@@ -403,9 +399,7 @@ async def test_pair_new_names_the_paired_purifier_that_asked_and_leads_to_re_pai
     assert result["type"] is FlowResultType.MENU
     assert result["step_id"] == "paired_purifier_asked"
     assert result["menu_options"] == ["pair_again", "pair_purifier", "pair_finish"]
-    assert result["description_placeholders"] == {
-        "purifiers": "Bedroom purifier (5566) at 127.0.0.1"
-    }
+    assert result["description_placeholders"] == {"purifiers": "Bedroom purifier (5566) at 127.0.0.1"}
 
     result = await _select(options, flow_id, "pair_again")
     assert result["progress_action"] == "wait_for_purifier_again"

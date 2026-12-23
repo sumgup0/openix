@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
 import json
-from pathlib import Path
 import ssl
 import sys
 import threading
-from typing import Any, AsyncIterator
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -20,9 +21,9 @@ from cryptography.x509.oid import NameOID
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "custom_components"))
 
-from openix import auth_server as auth_mod  # noqa: E402
-from openix.auth_server import OpenixAuthServer  # noqa: E402
-from openix.certs import OpenixCertStore  # noqa: E402
+from openix import auth_server as auth_mod
+from openix.auth_server import OpenixAuthServer
+from openix.certs import OpenixCertStore
 
 
 class _MemoryStore:
@@ -39,7 +40,7 @@ class _MemoryStore:
 def _seed_server_cert(store: OpenixCertStore, host: str = "localhost") -> str:
     """Install a self-signed RSA-2048 server cert so loopback TLS works without any relay."""
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     subj = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, host)])
     cert = (
         x509.CertificateBuilder()
@@ -226,10 +227,8 @@ def test_oversized_header_block_does_not_take_the_server_down() -> None:
                 pass  # the server may reset the connection; that is the intended outcome
             finally:
                 writer.close()
-                try:
+                with suppress(ssl.SSLError, OSError):
                     await writer.wait_closed()
-                except (ssl.SSLError, OSError):
-                    pass
 
             body = _json_body(await _raw_get(port, "/auth/register/token/AABBCC112233", server_pem))
             assert body["headers"]["resultCode"] == "S100"

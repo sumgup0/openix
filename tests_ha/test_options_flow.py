@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
 import socket
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
-
+from conftest import async_setup_openix
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
@@ -24,8 +24,6 @@ from custom_components.openix.const import (
 )
 from custom_components.openix.hub import OpenixHub
 
-from conftest import async_setup_openix
-
 
 def _free_port() -> int:
     with socket.socket() as sock:
@@ -35,9 +33,7 @@ def _free_port() -> int:
 
 async def _hub_settings(hass: HomeAssistant, entry: MockConfigEntry) -> dict:
     menu = await hass.config_entries.options.async_init(entry.entry_id)
-    return await hass.config_entries.options.async_configure(
-        menu["flow_id"], {"next_step_id": "hub_settings"}
-    )
+    return await hass.config_entries.options.async_configure(menu["flow_id"], {"next_step_id": "hub_settings"})
 
 
 async def _submit(hass: HomeAssistant, result: dict, **values) -> dict:
@@ -54,9 +50,7 @@ async def test_the_menu_offers_pairing_and_the_pairing_port_but_not_the_reconfig
     hass.config_entries.options.async_abort(menu["flow_id"])
 
 
-async def test_the_form_has_only_the_pairing_port_and_the_renew_switch(
-    hass: HomeAssistant, installation
-) -> None:
+async def test_the_form_has_only_the_pairing_port_and_the_renew_switch(hass: HomeAssistant, installation) -> None:
     entry, hub = installation
     result = await _hub_settings(hass, entry)
     assert result["type"] is FlowResultType.FORM and result["step_id"] == "hub_settings"
@@ -65,11 +59,9 @@ async def test_the_form_has_only_the_pairing_port_and_the_renew_switch(
     hass.config_entries.options.async_abort(result["flow_id"])
 
 
-async def test_the_certificate_summary_says_how_long_it_is_valid(
-    hass: HomeAssistant, installation
-) -> None:
+async def test_the_certificate_summary_says_how_long_it_is_valid(hass: HomeAssistant, installation) -> None:
     entry, hub = installation
-    not_after = datetime.now(timezone.utc) + timedelta(days=40)
+    not_after = datetime.now(UTC) + timedelta(days=40)
     status = CertStatus(
         mode="relay",
         hostname="openix.example.com",
@@ -81,9 +73,7 @@ async def test_the_certificate_summary_says_how_long_it_is_valid(
     with patch.object(hub, "get_cert_status", return_value=status):
         result = await _hub_settings(hass, entry)
     summary = result["description_placeholders"]["cert_summary"]
-    assert summary == (
-        f"openix.example.com (relay) — valid, 40 days remaining (expires {not_after.date()})"
-    )
+    assert summary == (f"openix.example.com (relay) — valid, 40 days remaining (expires {not_after.date()})")
     hass.config_entries.options.async_abort(result["flow_id"])
 
 
@@ -168,10 +158,8 @@ async def test_a_pairing_port_equal_to_the_mqtt_port_is_refused_until_it_differs
     assert result["type"] is FlowResultType.ABORT and result["reason"] == "settings_saved"
 
 
-async def test_a_busy_new_pairing_port_is_refused_until_it_is_free(
-    hass: HomeAssistant, installation
-) -> None:
-    entry, hub = installation
+async def test_a_busy_new_pairing_port_is_refused_until_it_is_free(hass: HomeAssistant, installation) -> None:
+    entry, _hub = installation
     blocker = socket.socket()
     blocker.bind(("0.0.0.0", 0))
     blocker.listen(1)
@@ -189,9 +177,7 @@ async def test_a_busy_new_pairing_port_is_refused_until_it_is_free(
     await hass.config_entries.async_unload(entry.entry_id)
 
 
-async def test_renew_now_orders_a_certificate_and_loads_it(
-    hass: HomeAssistant, installation
-) -> None:
+async def test_renew_now_orders_a_certificate_and_loads_it(hass: HomeAssistant, installation) -> None:
     entry, hub = installation
     renew = AsyncMock(return_value=True)
     with patch.object(OpenixCertStore, "async_renew_if_needed", renew):
@@ -227,9 +213,7 @@ async def test_a_failed_forced_renewal_is_shown_and_saving_works_once_it_succeed
     assert result["type"] is FlowResultType.ABORT and result["reason"] == "settings_saved"
 
 
-async def test_the_pairing_port_can_be_saved_while_the_integration_is_not_running(
-    hass: HomeAssistant, ports
-) -> None:
+async def test_the_pairing_port_can_be_saved_while_the_integration_is_not_running(hass: HomeAssistant, ports) -> None:
     entry = MockConfigEntry(
         domain=DOMAIN,
         unique_id=DOMAIN,
@@ -253,9 +237,7 @@ async def test_pairing_is_refused_with_an_explanation_while_the_integration_is_n
     entry = MockConfigEntry(domain=DOMAIN, unique_id=DOMAIN, data={CONF_MQTT_PORT: ports[0]})
     entry.add_to_hass(hass)
     menu = await hass.config_entries.options.async_init(entry.entry_id)
-    result = await hass.config_entries.options.async_configure(
-        menu["flow_id"], {"next_step_id": "pair_purifier"}
-    )
+    result = await hass.config_entries.options.async_configure(menu["flow_id"], {"next_step_id": "pair_purifier"})
     assert result["type"] is FlowResultType.ABORT and result["reason"] == "hub_not_running"
 
 
@@ -288,10 +270,8 @@ async def test_an_unexpected_failure_to_open_the_pairing_window_is_shown_and_ret
     await hass.async_block_till_done()
 
 
-async def test_a_wait_for_a_purifier_that_fails_ends_in_the_try_again_menu(
-    hass: HomeAssistant, installation
-) -> None:
-    entry, hub = installation
+async def test_a_wait_for_a_purifier_that_fails_ends_in_the_try_again_menu(hass: HomeAssistant, installation) -> None:
+    entry, _hub = installation
     options = hass.config_entries.options
     menu = await options.async_init(entry.entry_id)
     with patch.object(OpenixHub, "async_wait_for_pairing", AsyncMock(side_effect=RuntimeError("lost"))):
@@ -307,7 +287,7 @@ async def test_a_wait_for_a_purifier_that_fails_ends_in_the_try_again_menu(
 async def test_naming_a_purifier_that_is_not_in_the_registry_yet_gets_one_more_try(
     hass: HomeAssistant, installation
 ) -> None:
-    entry, hub = installation
+    entry, _hub = installation
     flow = _bare_flow(hass, entry)
     flow._device_id = "aabbccddeeff_new"
     with patch.object(OpenixOptionsFlow, "_async_name_device", AsyncMock(return_value=False)):
@@ -321,10 +301,8 @@ async def test_naming_a_purifier_that_is_not_in_the_registry_yet_gets_one_more_t
     assert flow._handled == ["aabbccddeeff_new"] and flow._last_name == "Bedroom"
 
 
-async def test_naming_waits_about_three_seconds_for_the_device_then_gives_up(
-    hass: HomeAssistant, installation
-) -> None:
-    entry, hub = installation
+async def test_naming_waits_about_three_seconds_for_the_device_then_gives_up(hass: HomeAssistant, installation) -> None:
+    entry, _hub = installation
     flow = _bare_flow(hass, entry)
     sleep = AsyncMock()
     with patch("custom_components.openix.config_flow.asyncio.sleep", sleep):
@@ -332,9 +310,7 @@ async def test_naming_waits_about_three_seconds_for_the_device_then_gives_up(
     assert [call.args for call in sleep.await_args_list] == [(0.5,)] * 6
 
 
-async def test_naming_without_a_running_integration_or_a_purifier_stops_the_wizard(
-    hass: HomeAssistant, ports
-) -> None:
+async def test_naming_without_a_running_integration_or_a_purifier_stops_the_wizard(hass: HomeAssistant, ports) -> None:
     entry = MockConfigEntry(domain=DOMAIN, unique_id=DOMAIN, data={CONF_MQTT_PORT: ports[0]})
     entry.add_to_hass(hass)
     flow = _bare_flow(hass, entry)

@@ -47,11 +47,7 @@ class OpenixEntity(Entity):
     def device_info(self) -> DeviceInfo:
         dev = self.hub.devices.get(self.device_id)
         short = dev.short_id if dev else self.device_id[-4:].upper()
-        connections = (
-            {(CONNECTION_NETWORK_MAC, dev.mac_hint.lower())}
-            if dev and dev.mac_hint
-            else set()
-        )
+        connections = {(CONNECTION_NETWORK_MAC, dev.mac_hint.lower())} if dev and dev.mac_hint else set()
         model = dev.model_id if dev and dev.model_id else "C545"
         return DeviceInfo(
             identifiers={(DOMAIN, self.device_id)},
@@ -118,12 +114,6 @@ def register_platform_devices(
     def _forget_device(device_id: str) -> None:
         added_ids.pop(device_id, None)
 
-    entry.async_on_unload(
-        async_dispatcher_connect(hass, SIGNAL_DEVICE_NEW, _sync_device)
-    )
-    entry.async_on_unload(
-        async_dispatcher_connect(hass, SIGNAL_DEVICE_FEATURES, _sync_device)
-    )
-    entry.async_on_unload(
-        async_dispatcher_connect(hass, SIGNAL_DEVICE_REMOVED, _forget_device)
-    )
+    entry.async_on_unload(async_dispatcher_connect(hass, SIGNAL_DEVICE_NEW, _sync_device))
+    entry.async_on_unload(async_dispatcher_connect(hass, SIGNAL_DEVICE_FEATURES, _sync_device))
+    entry.async_on_unload(async_dispatcher_connect(hass, SIGNAL_DEVICE_REMOVED, _forget_device))
