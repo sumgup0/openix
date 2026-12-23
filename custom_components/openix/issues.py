@@ -6,8 +6,8 @@ is removed again as soon as the condition is gone.
 
 from __future__ import annotations
 
-from collections.abc import Collection
 import time
+from collections.abc import Collection
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
@@ -64,11 +64,7 @@ def async_update_certificate_issue(
             and days_left <= ISSUE_CERT_EXPIRING_DAYS
         )
 
-    wanted = (
-        (ISSUE_CERTIFICATE_EXPIRING_MANUAL if manual else ISSUE_CERTIFICATE_EXPIRING)
-        if due
-        else None
-    )
+    wanted = (ISSUE_CERTIFICATE_EXPIRING_MANUAL if manual else ISSUE_CERTIFICATE_EXPIRING) if due else None
     for issue_id in (ISSUE_CERTIFICATE_EXPIRING, ISSUE_CERTIFICATE_EXPIRING_MANUAL):
         if issue_id != wanted:
             ir.async_delete_issue(hass, DOMAIN, issue_id)
@@ -88,9 +84,7 @@ def async_update_certificate_issue(
     )
 
 
-def async_update_broker_issue(
-    hass: HomeAssistant, *, port: int, down_since: float | None, error: str | None
-) -> None:
+def async_update_broker_issue(hass: HomeAssistant, *, port: int, down_since: float | None, error: str | None) -> None:
     """Raise the broker issue once the local broker has been down for a while, else clear it."""
     if down_since is None:
         ir.async_delete_issue(hass, DOMAIN, ISSUE_BROKER_NOT_RUNNING)
@@ -124,15 +118,11 @@ def async_update_second_address_issue(hass: HomeAssistant, macs: Collection[str]
         is_fixable=False,
         severity=ir.IssueSeverity.WARNING,
         translation_key=ISSUE_SECOND_ADDRESS,
-        translation_placeholders={
-            "purifiers": listed + (", ..." if len(macs) > _MAX_LISTED_PURIFIERS else "")
-        },
+        translation_placeholders={"purifiers": listed + (", ..." if len(macs) > _MAX_LISTED_PURIFIERS else "")},
     )
 
 
-def async_raise_refused_issue(
-    hass: HomeAssistant, device_id: str, *, name: str, connected: bool
-) -> None:
+def async_raise_refused_issue(hass: HomeAssistant, device_id: str, *, name: str, connected: bool) -> None:
     """Somebody was refused as this purifier because of the certificate they used.
 
     When it is offline, that is most likely the purifier itself. When it is connected, one of

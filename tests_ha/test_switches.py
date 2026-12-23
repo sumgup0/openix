@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from homeassistant.core import HomeAssistant
-
 from openix_harness import FakePurifier, wait_for
 
 

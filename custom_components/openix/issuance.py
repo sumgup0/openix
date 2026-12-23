@@ -11,10 +11,10 @@ No Home Assistant imports and no I/O. MACs are passed as bare upper-case hex.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
-import re
+from datetime import UTC, datetime
 from typing import Any, Literal, cast
 
 from .certs import FINGERPRINT_ALG
@@ -72,7 +72,7 @@ class CertificatePin:
 
 
 def _utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _parse_time(raw: object) -> datetime | None:
@@ -82,7 +82,7 @@ def _parse_time(raw: object) -> datetime | None:
         parsed = datetime.fromisoformat(raw)
     except ValueError:
         return None
-    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
 
 
 @dataclass(frozen=True)
@@ -139,7 +139,8 @@ class CertificateLedger:
         self._claims.clear()
         self._window_for = for_device
         now = self._now()
-        return any([self._drop_expired(device_id, now) for device_id in list(self._next)])
+        # A list, not a generator: any() would stop at the first hit and leave the rest undropped
+        return any([self._drop_expired(device_id, now) for device_id in list(self._next)])  # noqa: C419
 
     def claim(self, mac: str, address: str) -> None:
         """This address is about to get a certificate for this MAC. The first one keeps it."""
@@ -166,8 +167,7 @@ class CertificateLedger:
         """Issued for this purifier and not used yet, so it may replace the pin."""
         now = self._now()
         offered = any(
-            offer.pin.fingerprint == fingerprint and self._fresh(offer, now)
-            for offer in self._next.get(device_id, ())
+            offer.pin.fingerprint == fingerprint and self._fresh(offer, now) for offer in self._next.get(device_id, ())
         )
         if self._window_for is not None:
             # Issued records go by MAC, and a purifier paired twice with an older version has

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -12,7 +12,8 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from openix_harness import DEVICE_ID, MAC, FakePurifier, Pki, wait_for
 
-from custom_components.openix import async_remove_config_entry_device, hub as hub_module, issuance
+from custom_components.openix import async_remove_config_entry_device, issuance
+from custom_components.openix import hub as hub_module
 from custom_components.openix.const import STATE_STORAGE_KEY
 from custom_components.openix.hub import OpenixHub
 
@@ -195,7 +196,7 @@ async def test_a_new_certificate_left_unused_past_its_lifetime_is_refused(
     await hub.async_start_pairing(pair_again_id=DEVICE_ID)
     await paired.provision(hub.auth_port)
     await hub.async_stop_pairing()
-    later = datetime.now(timezone.utc) + timedelta(minutes=11)  # the lifetime is ten minutes
+    later = datetime.now(UTC) + timedelta(minutes=11)  # the lifetime is ten minutes
     monkeypatch.setattr(issuance, "_utc_now", lambda: later)
     await paired.drop()
     await paired.connect(announce=False)

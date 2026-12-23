@@ -9,7 +9,6 @@ WFM60-SFP201 RSA cipher suite list.
 
 Usage:
   python3 tools/local_ca_mqtt_server.py \
-    --cert-dir /tmp/openix-certs \
     --http-port 18080 \
     --mqtt-port 18883
 """
@@ -17,19 +16,16 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import http.server
 import json
-import os
-import select
 import socket
 import ssl
 import struct
 import subprocess
-import sys
 import threading
 import time
 from pathlib import Path
-
 
 DEFAULT_SNI = "aw8th5c7y0s10-ats.iot.us-east-1.amazonaws.com"
 
@@ -47,13 +43,25 @@ def ensure_certs(cert_dir: Path, sni: str) -> tuple[Path, Path, Path]:
     if not ca_pem.exists() or not ca_key.exists():
         subprocess.run(
             [
-                "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-                "-sha256", "-days", "3650",
-                "-keyout", str(ca_key),
-                "-out", str(ca_pem),
-                "-subj", "/C=US/O=Openix/CN=Openix Local Root CA 1",
-                "-addext", "basicConstraints=critical,CA:TRUE",
-                "-addext", "keyUsage=critical,digitalSignature,cRLSign,keyCertSign",
+                "openssl",
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-sha256",
+                "-days",
+                "3650",
+                "-keyout",
+                str(ca_key),
+                "-out",
+                str(ca_pem),
+                "-subj",
+                "/C=US/O=Openix/CN=Openix Local Root CA 1",
+                "-addext",
+                "basicConstraints=critical,CA:TRUE",
+                "-addext",
+                "keyUsage=critical,digitalSignature,cRLSign,keyCertSign",
             ],
             check=True,
             stdout=subprocess.DEVNULL,
@@ -63,10 +71,17 @@ def ensure_certs(cert_dir: Path, sni: str) -> tuple[Path, Path, Path]:
     if not srv_pem.exists() or not srv_key.exists():
         subprocess.run(
             [
-                "openssl", "req", "-newkey", "rsa:2048", "-nodes",
-                "-keyout", str(srv_key),
-                "-out", str(srv_csr),
-                "-subj", "/CN=*.iot.us-east-1.amazonaws.com",
+                "openssl",
+                "req",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-keyout",
+                str(srv_key),
+                "-out",
+                str(srv_csr),
+                "-subj",
+                "/CN=*.iot.us-east-1.amazonaws.com",
             ],
             check=True,
             stdout=subprocess.DEVNULL,
@@ -81,10 +96,23 @@ def ensure_certs(cert_dir: Path, sni: str) -> tuple[Path, Path, Path]:
         )
         subprocess.run(
             [
-                "openssl", "x509", "-req", "-in", str(srv_csr),
-                "-CA", str(ca_pem), "-CAkey", str(ca_key), "-CAcreateserial",
-                "-out", str(srv_pem), "-days", "825", "-sha256",
-                "-extfile", str(ext_cfg),
+                "openssl",
+                "x509",
+                "-req",
+                "-in",
+                str(srv_csr),
+                "-CA",
+                str(ca_pem),
+                "-CAkey",
+                str(ca_key),
+                "-CAcreateserial",
+                "-out",
+                str(srv_pem),
+                "-days",
+                "825",
+                "-sha256",
+                "-extfile",
+                str(ext_cfg),
             ],
             check=True,
             stdout=subprocess.DEVNULL,
@@ -123,7 +151,7 @@ def make_http_handler(ca_bytes: bytes):
                 self.send_header("Content-Length", "0")
                 self.end_headers()
 
-        def log_message(self, format: str, *args) -> None:  # noqa: A002
+        def log_message(self, format: str, *args) -> None:
             return
 
     return RootCaHandler
@@ -201,7 +229,9 @@ class ActiveClientStore:
         return sent
 
 
-def handle_mqtt_client(raw_sock: socket.socket, addr: tuple[str, int], ctx: ssl.SSLContext, store: ActiveClientStore) -> None:
+def handle_mqtt_client(
+    raw_sock: socket.socket, addr: tuple[str, int], ctx: ssl.SSLContext, store: ActiveClientStore
+) -> None:
     ts = time.strftime("%H:%M:%S")
     print(f"[{ts}] [MQTT] TCP connect from {addr}", flush=True)
     raw_sock.settimeout(10.0)
@@ -221,15 +251,16 @@ def handle_mqtt_client(raw_sock: socket.socket, addr: tuple[str, int], ctx: ssl.
             ts = time.strftime("%H:%M:%S")
             if ptype == 1:  # CONNECT
                 pos = 0
-                plen = struct.unpack("!H", body[pos:pos + 2])[0]
-                proto = body[pos + 2:pos + 2 + plen].decode("utf-8", "replace")
+                plen = struct.unpack("!H", body[pos : pos + 2])[0]
+                proto = body[pos + 2 : pos + 2 + plen].decode("utf-8", "replace")
                 pos += 2 + plen
-                level, cflags, keepalive = struct.unpack("!BBH", body[pos:pos + 4])
+                level, cflags, keepalive = struct.unpack("!BBH", body[pos : pos + 4])
                 pos += 4
-                cid_len = struct.unpack("!H", body[pos:pos + 2])[0]
-                client_id = body[pos + 2:pos + 2 + cid_len].decode("utf-8", "replace")
+                cid_len = struct.unpack("!H", body[pos : pos + 2])[0]
+                client_id = body[pos + 2 : pos + 2 + cid_len].decode("utf-8", "replace")
                 print(
-                    f"[{ts}] [MQTT] CONNECT proto={proto} lvl={level} flags=0x{cflags:02x} keepalive={keepalive} client_id={client_id!r}",
+                    f"[{ts}] [MQTT] CONNECT proto={proto} lvl={level} flags=0x{cflags:02x} "
+                    f"keepalive={keepalive} client_id={client_id!r}",
                     flush=True,
                 )
                 ssock.sendall(b"\x20\x02\x00\x00")
@@ -237,11 +268,11 @@ def handle_mqtt_client(raw_sock: socket.socket, addr: tuple[str, int], ctx: ssl.
             elif ptype == 3:  # PUBLISH
                 qos = (flags >> 1) & 0x03
                 tlen = struct.unpack("!H", body[0:2])[0]
-                topic = body[2:2 + tlen].decode("utf-8", "replace")
+                topic = body[2 : 2 + tlen].decode("utf-8", "replace")
                 pos = 2 + tlen
                 pid = None
                 if qos > 0:
-                    pid = struct.unpack("!H", body[pos:pos + 2])[0]
+                    pid = struct.unpack("!H", body[pos : pos + 2])[0]
                     pos += 2
                 msg = body[pos:]
                 text = msg.decode("utf-8", "replace")
@@ -255,8 +286,8 @@ def handle_mqtt_client(raw_sock: socket.socket, addr: tuple[str, int], ctx: ssl.
                 topics = []
                 granted = bytearray()
                 while pos < len(body):
-                    tlen = struct.unpack("!H", body[pos:pos + 2])[0]
-                    topic = body[pos + 2:pos + 2 + tlen].decode("utf-8", "replace")
+                    tlen = struct.unpack("!H", body[pos : pos + 2])[0]
+                    topic = body[pos + 2 : pos + 2 + tlen].decode("utf-8", "replace")
                     pos += 2 + tlen
                     qos = body[pos]
                     pos += 1
@@ -267,23 +298,24 @@ def handle_mqtt_client(raw_sock: socket.socket, addr: tuple[str, int], ctx: ssl.
                 ssock.sendall(bytes([0x90]) + encode_remaining_length(rem) + struct.pack("!H", pid) + bytes(granted))
                 print(f"[{ts}] [MQTT] -> SUBACK pid={pid}", flush=True)
             elif ptype == 12:  # PINGREQ
-                ssock.sendall(b"\xD0\x00")
+                ssock.sendall(b"\xd0\x00")
                 print(f"[{ts}] [MQTT] PINGREQ -> PINGRESP", flush=True)
             elif ptype == 14:  # DISCONNECT
                 print(f"[{ts}] [MQTT] DISCONNECT", flush=True)
                 break
             else:
-                print(f"[{ts}] [MQTT] packet type={ptype} flags=0x{flags:x} len={len(body)} hex={body[:64].hex()}", flush=True)
+                print(
+                    f"[{ts}] [MQTT] packet type={ptype} flags=0x{flags:x} len={len(body)} hex={body[:64].hex()}",
+                    flush=True,
+                )
     except EOFError:
         print(f"[{time.strftime('%H:%M:%S')}] [MQTT] Client {addr} closed connection", flush=True)
     except Exception as exc:
         print(f"[{time.strftime('%H:%M:%S')}] [MQTT] Error from {addr}: {type(exc).__name__}: {exc}", flush=True)
     finally:
         store.remove(ssock)
-        try:
+        with contextlib.suppress(Exception):
             ssock.close()
-        except Exception:
-            pass
 
 
 def command_file_watcher(cmd_file: Path, store: ActiveClientStore) -> None:
@@ -302,7 +334,10 @@ def command_file_watcher(cmd_file: Path, store: ActiveClientStore) -> None:
                     else:
                         pb = str(payload).encode("utf-8")
                     n = store.publish_all(topic, pb)
-                    print(f"[CMD] Published to {n} client(s): topic={topic!r} payload={pb.decode('utf-8','replace')}", flush=True)
+                    print(
+                        f"[CMD] Published to {n} client(s): topic={topic!r} payload={pb.decode('utf-8', 'replace')}",
+                        flush=True,
+                    )
             except Exception as exc:
                 print(f"[CMD] Failed processing {cmd_file}: {exc}", flush=True)
         time.sleep(0.5)
@@ -313,13 +348,19 @@ def main() -> None:
     ap.add_argument("--bind", default="0.0.0.0", help="Bind address (default 0.0.0.0)")
     ap.add_argument("--http-port", type=int, default=18080, help="HTTP port for Root CA download")
     ap.add_argument("--mqtt-port", type=int, default=18883, help="TLS MQTT port")
-    ap.add_argument("--cert-dir", default="/tmp/openix-certs", help="Directory for generated local CA/server certs")
+    ap.add_argument(
+        "--cert-dir",
+        help="Directory for generated local CA/server certs (default: ~/.openix-lab/ca-mqtt)",
+    )
     ap.add_argument("--sni", default=DEFAULT_SNI, help="Expected MQTT SNI hostname")
-    ap.add_argument("--cmd-file", default="/tmp/openix-cmd.json", help="Optional JSON command file path")
+    ap.add_argument("--cmd-file", help="Optional JSON command file path (default: cmd.json in --cert-dir)")
     ap.add_argument("--duration", type=int, default=0, help="Auto-exit after N seconds (0 = run forever)")
     args = ap.parse_args()
 
-    ca_pem, srv_pem, srv_key = ensure_certs(Path(args.cert_dir), args.sni)
+    cert_dir = Path(args.cert_dir) if args.cert_dir else Path.home() / ".openix-lab" / "ca-mqtt"
+    cmd_file = Path(args.cmd_file) if args.cmd_file else cert_dir / "cmd.json"
+
+    ca_pem, srv_pem, srv_key = ensure_certs(cert_dir, args.sni)
     ca_bytes = ca_pem.read_bytes()
     print(f"[INIT] Local Root CA: {ca_pem} ({len(ca_bytes)} bytes)", flush=True)
     print(f"[INIT] Server Cert:   {srv_pem}", flush=True)
@@ -342,14 +383,14 @@ def main() -> None:
     print(f"[INIT] TLS 1.2 MQTT server listening on {args.bind}:{args.mqtt_port}", flush=True)
 
     store = ActiveClientStore()
-    threading.Thread(target=command_file_watcher, args=(Path(args.cmd_file), store), daemon=True).start()
+    threading.Thread(target=command_file_watcher, args=(cmd_file, store), daemon=True).start()
 
     deadline = time.time() + args.duration if args.duration > 0 else None
     try:
         while deadline is None or time.time() < deadline:
             try:
                 conn, addr = mqtt_srv.accept()
-            except socket.timeout:
+            except socket.timeout:  # noqa: UP041  (not the same as TimeoutError before Python 3.10)
                 continue
             threading.Thread(target=handle_mqtt_client, args=(conn, addr, ctx, store), daemon=True).start()
     except KeyboardInterrupt:

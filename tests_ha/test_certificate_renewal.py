@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import logging
 import ssl
@@ -11,7 +12,6 @@ from unittest.mock import patch
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
-
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import storage
 from homeassistant.util.file import WriteError
@@ -42,10 +42,8 @@ async def _served_certificate(port: int) -> bytes:
         return bytes(der)
     finally:
         writer.close()
-        try:
+        with contextlib.suppress(ssl.SSLError, OSError):
             await writer.wait_closed()
-        except (ssl.SSLError, OSError):
-            pass
 
 
 def _der(pem: str) -> bytes:

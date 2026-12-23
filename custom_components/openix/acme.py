@@ -13,28 +13,26 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from dataclasses import dataclass
-from datetime import datetime, timezone
+import contextlib
 import hashlib
 import hmac
 import json
 import random
 import re
 import time
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 import aiohttp
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding as rsa_padding, rsa
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
+from cryptography.hazmat.primitives.asymmetric import padding as rsa_padding
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
-AMAZON_ROOT_CA_1_SHA256 = (
-    "8ecde6884f3d87b1125ba31ac3fcb13d7016de7f57cc904fe1cb97c6ae98196e"
-)
-AMAZON_ROOT_CA_1_CROSS_SIGNED_SHA256 = (
-    "87dcd4dc74640a322cd205552506d1be64f12596258096544986b4850bc72706"
-)
+AMAZON_ROOT_CA_1_SHA256 = "8ecde6884f3d87b1125ba31ac3fcb13d7016de7f57cc904fe1cb97c6ae98196e"
+AMAZON_ROOT_CA_1_CROSS_SIGNED_SHA256 = "87dcd4dc74640a322cd205552506d1be64f12596258096544986b4850bc72706"
 
 
 class CertProvisionError(Exception):
@@ -63,11 +61,7 @@ def generate_account_key() -> ec.EllipticCurvePrivateKey:
 
 def dump_private_key_pem(key: Any, *, pkcs1: bool = False) -> str:
     """Serialize a private key to unencrypted PEM."""
-    fmt = (
-        serialization.PrivateFormat.TraditionalOpenSSL
-        if pkcs1
-        else serialization.PrivateFormat.PKCS8
-    )
+    fmt = serialization.PrivateFormat.TraditionalOpenSSL if pkcs1 else serialization.PrivateFormat.PKCS8
     pem: str = key.private_bytes(
         encoding=serialization.Encoding.PEM,
         format=fmt,
@@ -135,10 +129,8 @@ def validate_c545_chain(
     """
     try:
         certs = x509.load_pem_x509_certificates(fullchain_pem.encode("ascii"))
-    except Exception as err:  # noqa: BLE001
-        raise CertProvisionError(
-            f"Could not parse certificate PEM: {err}", error_code="invalid_cert_pem"
-        ) from err
+    except Exception as err:
+        raise CertProvisionError(f"Could not parse certificate PEM: {err}", error_code="invalid_cert_pem") from err
 
     if not certs:
         raise CertProvisionError("Certificate PEM is empty", error_code="invalid_cert_pem")
@@ -154,18 +146,12 @@ def validate_c545_chain(
     if private_key_pem is not None:
         try:
             priv = load_private_key_pem(private_key_pem)
-        except Exception as err:  # noqa: BLE001
-            raise CertProvisionError(
-                f"Could not parse private key PEM: {err}", error_code="invalid_key_pem"
-            ) from err
+        except Exception as err:
+            raise CertProvisionError(f"Could not parse private key PEM: {err}", error_code="invalid_key_pem") from err
         if not isinstance(priv, rsa.RSAPrivateKey):
-            raise CertProvisionError(
-                "Private key must be an RSA 2048 key.", error_code="key_mismatch"
-            )
+            raise CertProvisionError("Private key must be an RSA 2048 key.", error_code="key_mismatch")
         if priv.public_key().public_numbers() != pub.public_numbers():
-            raise CertProvisionError(
-                "Private key does not match the leaf certificate.", error_code="key_mismatch"
-            )
+            raise CertProvisionError("Private key does not match the leaf certificate.", error_code="key_mismatch")
 
     try:
         ku = leaf.extensions.get_extension_for_class(x509.KeyUsage).value
@@ -196,20 +182,15 @@ def validate_c545_chain(
         )
 
     has_amazon_root = any(
-        c.fingerprint(hashes.SHA256()).hex()
-        in (AMAZON_ROOT_CA_1_SHA256, AMAZON_ROOT_CA_1_CROSS_SIGNED_SHA256)
+        c.fingerprint(hashes.SHA256()).hex() in (AMAZON_ROOT_CA_1_SHA256, AMAZON_ROOT_CA_1_CROSS_SIGNED_SHA256)
         for c in certs
     )
     if not has_amazon_root:
         for c in certs:
             if c.issuer == c.subject:
                 continue
-            issuer_cns = [
-                attr.value for attr in c.issuer.get_attributes_for_oid(x509.oid.NameOID.COMMON_NAME)
-            ]
-            issuer_orgs = [
-                attr.value for attr in c.issuer.get_attributes_for_oid(x509.oid.NameOID.ORGANIZATION_NAME)
-            ]
+            issuer_cns = [attr.value for attr in c.issuer.get_attributes_for_oid(x509.oid.NameOID.COMMON_NAME)]
+            issuer_orgs = [attr.value for attr in c.issuer.get_attributes_for_oid(x509.oid.NameOID.ORGANIZATION_NAME)]
             if issuer_cns == ["Amazon Root CA 1"] and issuer_orgs == ["Amazon"]:
                 has_amazon_root = True
                 break
@@ -223,16 +204,10 @@ def validate_c545_chain(
             error_code="cert_not_amazon_root",
         )
 
-    not_before = getattr(leaf, "not_valid_before_utc", None) or leaf.not_valid_before.replace(
-        tzinfo=timezone.utc
-    )
-    not_after = getattr(leaf, "not_valid_after_utc", None) or leaf.not_valid_after.replace(
-        tzinfo=timezone.utc
-    )
-    if not_after <= datetime.now(timezone.utc):
-        raise CertProvisionError(
-            f"Certificate expired on {not_after.isoformat()}.", error_code="cert_expired"
-        )
+    not_before = getattr(leaf, "not_valid_before_utc", None) or leaf.not_valid_before.replace(tzinfo=UTC)
+    not_after = getattr(leaf, "not_valid_after_utc", None) or leaf.not_valid_after.replace(tzinfo=UTC)
+    if not_after <= datetime.now(UTC):
+        raise CertProvisionError(f"Certificate expired on {not_after.isoformat()}.", error_code="cert_expired")
     return not_before, not_after
 
 
@@ -290,7 +265,7 @@ async def request_relay_certificate(
             info = json.loads(raw)
     except CertProvisionError:
         raise
-    except Exception as err:  # noqa: BLE001
+    except Exception as err:
         raise CertProvisionError(
             f"Could not reach certificate relay at {base}: {err}",
             error_code="relay_unreachable",
@@ -360,10 +335,8 @@ async def request_relay_certificate(
                 )
             if resp.status != 200:
                 detail = raw[:300]
-                try:
+                with contextlib.suppress(Exception):
                     detail = json.loads(raw).get("error", detail)
-                except Exception:  # noqa: BLE001
-                    pass
                 raise CertProvisionError(
                     f"Certificate relay could not issue certificate ({resp.status}): {detail}",
                     error_code="relay_error",
@@ -371,7 +344,7 @@ async def request_relay_certificate(
             data = json.loads(raw)
     except CertProvisionError:
         raise
-    except Exception as err:  # noqa: BLE001
+    except Exception as err:
         raise CertProvisionError(
             f"Certificate relay issuance failed: {err}",
             error_code="relay_unreachable",
@@ -479,7 +452,7 @@ def _finalize_retry_delay(headers: dict[str, str]) -> float:
     """Seconds to wait: Retry-After if it is 1 to 10 whole seconds, else the default, plus jitter."""
     value = next((v.strip() for k, v in headers.items() if k.lower() == "retry-after"), "")
     base = float(value) if _SANE_RETRY_AFTER_RE.fullmatch(value) else FINALIZE_RETRY_DEFAULT_S
-    return base + random.uniform(0.5, 2.0)
+    return base + random.uniform(0.5, 2.0)  # noqa: S311  (retry jitter, not a secret)
 
 
 class AwsAcmeClient:
@@ -526,7 +499,7 @@ class AwsAcmeClient:
                     self._directory = directory
             except CertProvisionError:
                 raise
-            except Exception as err:  # noqa: BLE001
+            except Exception as err:
                 raise CertProvisionError(
                     f"Could not reach ACME directory {self._directory_url}: {err}",
                     error_code="acme_unreachable",
@@ -547,10 +520,8 @@ class AwsAcmeClient:
                 return fresh
         except CertProvisionError:
             raise
-        except Exception as err:  # noqa: BLE001
-            raise CertProvisionError(
-                f"Failed to get ACME Replay-Nonce: {err}", error_code="acme_unreachable"
-            ) from err
+        except Exception as err:
+            raise CertProvisionError(f"Failed to get ACME Replay-Nonce: {err}", error_code="acme_unreachable") from err
 
     async def _post(
         self,
@@ -584,10 +555,8 @@ class AwsAcmeClient:
                     if resp.status == 400 and b"badNonce" in raw and attempt < 2:
                         continue
                     return resp.status, dict(resp.headers), raw
-            except Exception as err:  # noqa: BLE001
-                raise CertProvisionError(
-                    f"ACME HTTP request failed: {err}", error_code="acme_unreachable"
-                ) from err
+            except Exception as err:
+                raise CertProvisionError(f"ACME HTTP request failed: {err}", error_code="acme_unreachable") from err
         raise CertProvisionError("ACME request failed after badNonce retries", error_code="acme_error")
 
     async def ensure_account(
@@ -605,9 +574,7 @@ class AwsAcmeClient:
         payload: dict[str, Any] = {"termsOfServiceAgreed": True}
         if eab_kid and eab_hmac:
             try:
-                payload["externalAccountBinding"] = _build_eab(
-                    jwk, new_account_url, eab_kid, eab_hmac
-                )
+                payload["externalAccountBinding"] = _build_eab(jwk, new_account_url, eab_kid, eab_hmac)
             except ValueError as err:
                 raise CertProvisionError(
                     "The EAB HMAC key is not valid base64url text. Copy the value exactly as AWS shows it.",
@@ -651,7 +618,7 @@ class AwsAcmeClient:
         order_url = headers.get("Location") or headers.get("location")
         try:
             order = json.loads(raw.decode("utf-8"))
-        except Exception as err:  # noqa: BLE001
+        except Exception as err:
             raise CertProvisionError(
                 f"AWS ACME returned invalid order JSON: {err}", error_code="acme_order_failed"
             ) from err
@@ -673,9 +640,7 @@ class AwsAcmeClient:
         if order.get("status") == "ready":
             finalize_url = order.get("finalize")
             if not finalize_url:
-                raise CertProvisionError(
-                    "AWS ACME order has no finalize URL.", error_code="acme_order_failed"
-                )
+                raise CertProvisionError("AWS ACME order has no finalize URL.", error_code="acme_order_failed")
             csr = build_rsa_csr(server_key, host)
             csr_der = csr.public_bytes(serialization.Encoding.DER)
             finalize_payload = {"csr": b64u(csr_der)}
@@ -698,7 +663,7 @@ class AwsAcmeClient:
                 )
             try:
                 order = json.loads(f_raw.decode("utf-8"))
-            except Exception as err:  # noqa: BLE001
+            except Exception as err:
                 raise CertProvisionError(
                     f"AWS ACME finalize returned invalid JSON: {err}",
                     error_code="acme_order_failed",
@@ -726,7 +691,7 @@ class AwsAcmeClient:
                 )
             try:
                 order = json.loads(p_raw.decode("utf-8"))
-            except Exception as err:  # noqa: BLE001
+            except Exception as err:
                 raise CertProvisionError(
                     f"AWS ACME poll returned invalid JSON: {err}", error_code="acme_order_failed"
                 ) from err

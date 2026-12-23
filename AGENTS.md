@@ -24,6 +24,8 @@
 ## Verification Commands
 
 ```bash
+uvx ruff@0.17.8 check .
+uvx ruff@0.17.8 format --check .
 uv run --with pytest --with aiohttp --with cryptography pytest -v tests/
 uv run --python 3.14 --with-requirements requirements_test.txt pytest -q tests_ha
 uv run --python 3.14 --with-requirements requirements_test.txt mypy custom_components/openix
@@ -33,7 +35,7 @@ node --check custom_components/openix/www/openix-card.js
 node --check tools/lan/broker.mjs
 ```
 
-`tests/` must keep passing without Home Assistant installed; anything that needs the real thing (`hub.py`, entities, `config_flow.py`, actions, diagnostics, repair issues) is tested in `tests_ha/`. `mypy.ini` carries the strict settings Home Assistant core uses; the check must stay clean.
+`tests/` must keep passing without Home Assistant installed; anything that needs the real thing (`hub.py`, entities, `config_flow.py`, actions, diagnostics, repair issues) is tested in `tests_ha/`. `mypy.ini` carries the strict settings Home Assistant core uses; the check must stay clean. Ruff (`ruff.toml`) must stay clean too, lint and format; use the version pinned in `.github/workflows/lint.yml`.
 
 ## Quality Bar
 

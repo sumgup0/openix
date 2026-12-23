@@ -6,11 +6,11 @@ ACME are never contacted, and the purifier is an in-process TLS client.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 import copy
-from pathlib import Path
 import socket
 import sys
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -20,20 +20,27 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from homeassistant.const import EVENT_STATE_CHANGED  # noqa: E402
-from homeassistant.core import Event, HomeAssistant, State  # noqa: E402
-from homeassistant.helpers import entity_registry as er  # noqa: E402
+from homeassistant.const import EVENT_STATE_CHANGED
+from homeassistant.core import Event, HomeAssistant, State
+from homeassistant.helpers import entity_registry as er
+from openix_harness import (
+    DEVICE_ID,
+    FakePurifier,
+    Pki,
+    build_test_pki,
+    wait_for,
+)
 
-from custom_components.openix import mqtt_server  # noqa: E402
-from custom_components.openix import certs as certs_module  # noqa: E402
-from custom_components.openix import hub as hub_module  # noqa: E402
-from custom_components.openix.certs import (  # noqa: E402
+from custom_components.openix import certs as certs_module
+from custom_components.openix import hub as hub_module
+from custom_components.openix import mqtt_server
+from custom_components.openix.certs import (
     STORAGE_KEY,
     STORAGE_VERSION,
     CertStatus,
     OpenixCertStore,
 )
-from custom_components.openix.const import (  # noqa: E402
+from custom_components.openix.const import (
     CERT_MODE_RELAY,
     CONF_ACME_DIRECTORY,
     CONF_AUTH_PORT,
@@ -44,16 +51,8 @@ from custom_components.openix.const import (  # noqa: E402
     DEFAULT_RELAY_URL,
     DOMAIN,
 )
-from custom_components.openix.hub import OpenixHub  # noqa: E402
-from custom_components.openix.runtime import get_loaded_hub  # noqa: E402
-
-from openix_harness import (  # noqa: E402
-    DEVICE_ID,
-    FakePurifier,
-    Pki,
-    build_test_pki,
-    wait_for,
-)
+from custom_components.openix.hub import OpenixHub
+from custom_components.openix.runtime import get_loaded_hub
 
 
 @pytest.fixture(autouse=True)
@@ -157,9 +156,7 @@ async def hub(hass: HomeAssistant, config_entry: MockConfigEntry) -> OpenixHub:
 
 
 @pytest.fixture
-async def purifier(
-    hub: OpenixHub, pki: Pki, ports: tuple[int, int]
-) -> AsyncIterator[FakePurifier]:
+async def purifier(hub: OpenixHub, pki: Pki, ports: tuple[int, int]) -> AsyncIterator[FakePurifier]:
     """A fake purifier, not yet connected."""
     fake = FakePurifier(pki, ports[0])
     yield fake
@@ -173,9 +170,7 @@ class Entities:
         self._hass = hass
 
     def id(self, domain: str, key: str, device_id: str = DEVICE_ID) -> str:
-        entity_id = er.async_get(self._hass).async_get_entity_id(
-            domain, DOMAIN, f"{device_id}_{key}"
-        )
+        entity_id = er.async_get(self._hass).async_get_entity_id(domain, DOMAIN, f"{device_id}_{key}")
         assert entity_id is not None, f"no {domain} entity for {key}"
         return entity_id
 
@@ -189,9 +184,7 @@ def entities(hass: HomeAssistant) -> Entities:
 
 
 @pytest.fixture
-def online(
-    hass: HomeAssistant, hub: OpenixHub, purifier: FakePurifier
-) -> Callable[..., Awaitable[FakePurifier]]:
+def online(hass: HomeAssistant, hub: OpenixHub, purifier: FakePurifier) -> Callable[..., Awaitable[FakePurifier]]:
     """Connect the fake purifier and let it report the given attributes (a full A210)."""
 
     async def _online(**attrs: str) -> FakePurifier:
@@ -248,8 +241,9 @@ def _no_integration_misuse_warnings(caplog: pytest.LogCaptureFixture) -> Iterato
 @pytest.fixture
 def authority(pki: Pki, monkeypatch: pytest.MonkeyPatch):
     """No-network stand-in for the certificate relay, AWS ACME and the manual-cert check."""
-    from custom_components.openix import certs
     from openix_harness import FakeCertAuthority
+
+    from custom_components.openix import certs
 
     fake = FakeCertAuthority(pki)
     monkeypatch.setattr(certs, "request_relay_certificate", fake.request_relay_certificate)
@@ -261,8 +255,9 @@ def authority(pki: Pki, monkeypatch: pytest.MonkeyPatch):
 @pytest.fixture
 def dns(monkeypatch: pytest.MonkeyPatch):
     """Scripted DNS-check answers; when HA reports no address the fallback guess is 192.168.1.60."""
-    from custom_components.openix import config_flow
     from openix_harness import FakeDns
+
+    from custom_components.openix import config_flow
 
     fake = FakeDns()
     monkeypatch.setattr(config_flow, "async_check_dns", fake.check)

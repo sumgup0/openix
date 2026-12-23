@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import stat
 import sys
 import time
-import stat
 import types
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 from cryptography import x509
@@ -22,9 +23,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "custom_components"))
 sys.path.insert(0, str(ROOT / "relay"))
 
-from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
-from openix import certs as certs_mod  # noqa: E402
-from openix.acme import (  # noqa: E402
+from acme_client import AcmeError
+from aiohttp.test_utils import TestClient, TestServer
+from openix import certs as certs_mod
+from openix.acme import (
     AwsAcmeClient,
     CertProvisionError,
     b64u,
@@ -32,11 +34,10 @@ from openix.acme import (  # noqa: E402
     request_relay_certificate,
     validate_c545_chain,
 )
-from openix.certs import OpenixCertStore, _generate_local_device_ca, mint_purifier_credentials  # noqa: E402
-from acme_client import AcmeError  # noqa: E402
-from server import (  # noqa: E402
-    SlidingWindowLimiter,
+from openix.certs import OpenixCertStore, _generate_local_device_ca, mint_purifier_credentials
+from server import (
     RelayState,
+    SlidingWindowLimiter,
     _client_ip,
     _rate_key,
     _write_private_file,
@@ -46,12 +47,14 @@ from server import (  # noqa: E402
 )
 
 
-def _make_self_signed_cert(hostname: str, *, key_type: str = "rsa2048", key_encipherment: bool = True) -> tuple[str, str]:
+def _make_self_signed_cert(
+    hostname: str, *, key_type: str = "rsa2048", key_encipherment: bool = True
+) -> tuple[str, str]:
     if key_type == "ecdsa":
         key = ec.generate_private_key(ec.SECP256R1())
     else:
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     subj = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, hostname)])
     cert = (
         x509.CertificateBuilder()
@@ -132,9 +135,7 @@ def test_validate_c545_chain_rejects_incompatible_certs() -> None:
 
 def test_relay_stateless_hostname_and_signed_csr_verification() -> None:
     id_key = ed25519.Ed25519PrivateKey.generate()
-    raw_pub = id_key.public_key().public_bytes(
-        serialization.Encoding.Raw, serialization.PublicFormat.Raw
-    )
+    raw_pub = id_key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
     pub_b64 = b64u(raw_pub)
     expected_host = derive_hostname(raw_pub, "ox.15ch.uk")
     assert expected_host.startswith("u-") and expected_host.endswith(".ox.15ch.uk")
@@ -171,9 +172,7 @@ def test_relay_stateless_hostname_and_signed_csr_verification() -> None:
         verify_signed_csr(pub_b64, ts - 1000, csr_pem, sig_b64, "ox.15ch.uk")
 
 
-def test_relay_install_id_length_is_configurable_from_12_to_61(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_relay_install_id_length_is_configurable_from_12_to_61(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     raw = bytes(range(32))
     digest = hashlib.sha256(raw).hexdigest()
     assert derive_hostname(raw, "ox.15ch.uk") == f"u-{digest[:12]}.ox.15ch.uk"  # unset: unchanged
@@ -200,7 +199,7 @@ def test_relay_refuses_to_start_when_hostnames_would_not_fit_a_csr_common_name(
     base = "relay.example-operator.example"  # 30 chars: u- + 32 hex + . + 30 = 65
     monkeypatch.setenv("OPENIX_BASE_DOMAIN", base)
     monkeypatch.setenv("OPENIX_INSTALL_ID_HEX_LEN", "32")
-    with pytest.raises(ValueError, match="OPENIX_INSTALL_ID_HEX_LEN.*OPENIX_BASE_DOMAIN"):
+    with pytest.raises(ValueError, match=r"OPENIX_INSTALL_ID_HEX_LEN.*OPENIX_BASE_DOMAIN"):
         RelayState()
     monkeypatch.setenv("OPENIX_INSTALL_ID_HEX_LEN", "31")  # exactly 64: allowed
     assert RelayState().install_id_hex_len == 31
@@ -262,7 +261,7 @@ class _FakeResp:
     async def json(self):
         return json.loads(self._text)
 
-    async def __aenter__(self) -> "_FakeResp":
+    async def __aenter__(self) -> _FakeResp:
         return self
 
     async def __aexit__(self, *_exc) -> bool:
@@ -386,9 +385,7 @@ def test_acme_account_is_saved_before_the_order_so_a_retry_reuses_it(monkeypatch
         certs = OpenixCertStore(store)
         for extra in ({"eab_kid": "kid", "eab_hmac": "bWFj"}, {}):
             with pytest.raises(CertProvisionError):
-                await certs.async_provision_aws_acme(
-                    None, "u-1.ox.example", "https://acme.example/dir", **extra
-                )
+                await certs.async_provision_aws_acme(None, "u-1.ox.example", "https://acme.example/dir", **extra)
         return store
 
     store = asyncio.run(run())
@@ -400,9 +397,7 @@ def test_acme_account_is_saved_before_the_order_so_a_retry_reuses_it(monkeypatch
 
 def test_acme_directory_and_eab_errors_are_clean_provision_errors() -> None:
     key = certs_mod.generate_account_key()
-    not_a_directory = AwsAcmeClient(
-        _FakeSession(_FakeResp(200, '{"hello": "world"}')), "https://acme.example/dir", key
-    )
+    not_a_directory = AwsAcmeClient(_FakeSession(_FakeResp(200, '{"hello": "world"}')), "https://acme.example/dir", key)
     with pytest.raises(CertProvisionError) as exc:
         asyncio.run(not_a_directory._get_directory())
     assert exc.value.error_code == "acme_error"
@@ -414,9 +409,7 @@ def test_acme_directory_and_eab_errors_are_clean_provision_errors() -> None:
     assert exc2.value.error_code == "acme_auth_failed"
 
 
-@pytest.mark.parametrize(
-    "hostname_body", ["[]", '{"base_domain": "ox.example"}', '{"hostname": "  "}']
-)
+@pytest.mark.parametrize("hostname_body", ["[]", '{"base_domain": "ox.example"}', '{"hostname": "  "}'])
 def test_relay_client_rejects_malformed_hostname_response(hostname_body: str) -> None:
     id_key = ed25519.Ed25519PrivateKey.generate()
     srv_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -440,16 +433,12 @@ def test_relay_client_rejects_issue_response_without_chain() -> None:
 
 def _relay_identity() -> tuple[ed25519.Ed25519PrivateKey, str]:
     id_key = ed25519.Ed25519PrivateKey.generate()
-    raw_pub = id_key.public_key().public_bytes(
-        serialization.Encoding.Raw, serialization.PublicFormat.Raw
-    )
+    raw_pub = id_key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
     return id_key, derive_hostname(raw_pub, "ox.15ch.uk")
 
 
 def _signed_issue(id_key: ed25519.Ed25519PrivateKey, csr: x509.CertificateSigningRequest) -> dict:
-    raw_pub = id_key.public_key().public_bytes(
-        serialization.Encoding.Raw, serialization.PublicFormat.Raw
-    )
+    raw_pub = id_key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
     ts = int(time.time())
     der = csr.public_bytes(serialization.Encoding.DER)
     msg = f"openix-issue:{ts}:{hashlib.sha256(der).hexdigest()}".encode("ascii")
@@ -498,9 +487,12 @@ def test_relay_client_ip_ignores_client_supplied_forwarded_hops() -> None:
     # The proxy appended the real peer on the right; the left entry is attacker-chosen.
     spoofed = req("127.0.0.1", **{"X-Forwarded-For": "6.6.6.6, 203.0.113.9"})
     assert _client_ip(spoofed, trusted) == "203.0.113.9"
-    assert _client_ip(
-        req("127.0.0.1", **{"CF-Connecting-IP": "203.0.113.9"}), trusted, client_ip_header="CF-Connecting-IP"
-    ) == "203.0.113.9"
+    assert (
+        _client_ip(
+            req("127.0.0.1", **{"CF-Connecting-IP": "203.0.113.9"}), trusted, client_ip_header="CF-Connecting-IP"
+        )
+        == "203.0.113.9"
+    )
     # A direct (untrusted) peer cannot pick its own identity with headers.
     assert _client_ip(req("198.51.100.4", **{"X-Forwarded-For": "6.6.6.6"}), trusted) == "198.51.100.4"
 
@@ -512,9 +504,10 @@ def _req(remote: str, **headers: str) -> types.SimpleNamespace:
 def test_relay_client_ip_trusts_proxies_given_as_cidr_networks() -> None:
     # Behind the shipped docker-compose the container sees the Docker bridge gateway, not loopback.
     assert _client_ip(_req("172.18.0.1", **{"X-Forwarded-For": "203.0.113.9"}), {"172.16.0.0/12"}) == "203.0.113.9"
-    assert _client_ip(
-        _req("172.18.0.1", **{"X-Forwarded-For": "6.6.6.6, 203.0.113.9, 172.18.0.5"}), {"172.16.0.0/12"}
-    ) == "203.0.113.9"
+    assert (
+        _client_ip(_req("172.18.0.1", **{"X-Forwarded-For": "6.6.6.6, 203.0.113.9, 172.18.0.5"}), {"172.16.0.0/12"})
+        == "203.0.113.9"
+    )
     assert _client_ip(_req("2001:db8::7", **{"X-Forwarded-For": "203.0.113.9"}), {"2001:db8::/32"}) == "203.0.113.9"
 
 
@@ -522,9 +515,10 @@ def test_relay_client_ip_header_is_ignored_unless_explicitly_enabled() -> None:
     trusted = {"127.0.0.1"}
     # A proxy that is not Cloudflare passes a client-set CF-Connecting-IP straight through.
     assert _client_ip(_req("127.0.0.1", **{"CF-Connecting-IP": "6.6.6.6"}), trusted) == "127.0.0.1"
-    assert _client_ip(
-        _req("127.0.0.1", **{"CF-Connecting-IP": "6.6.6.6", "X-Forwarded-For": "203.0.113.9"}), trusted
-    ) == "203.0.113.9"
+    assert (
+        _client_ip(_req("127.0.0.1", **{"CF-Connecting-IP": "6.6.6.6", "X-Forwarded-For": "203.0.113.9"}), trusted)
+        == "203.0.113.9"
+    )
     # Enabled, it is still believed only from a trusted proxy.
     enabled = {"client_ip_header": "CF-Connecting-IP"}
     assert _client_ip(_req("198.51.100.4", **{"CF-Connecting-IP": "6.6.6.6"}), trusted, **enabled) == "198.51.100.4"
@@ -533,9 +527,10 @@ def test_relay_client_ip_header_is_ignored_unless_explicitly_enabled() -> None:
 def test_relay_client_ip_values_that_are_not_ips_fall_back_to_the_peer() -> None:
     trusted = {"127.0.0.1"}
     assert _client_ip(_req("127.0.0.1", **{"X-Forwarded-For": "not-an-ip"}), trusted) == "127.0.0.1"
-    assert _client_ip(
-        _req("127.0.0.1", **{"CF-Connecting-IP": "junk"}), trusted, client_ip_header="CF-Connecting-IP"
-    ) == "127.0.0.1"
+    assert (
+        _client_ip(_req("127.0.0.1", **{"CF-Connecting-IP": "junk"}), trusted, client_ip_header="CF-Connecting-IP")
+        == "127.0.0.1"
+    )
 
 
 def test_relay_trusted_proxies_and_client_ip_header_come_from_the_environment(
@@ -562,7 +557,7 @@ class _StubRelay:
 
     base_domain = "ox.15ch.uk"
     directory_url = "https://acme.invalid/directory"
-    trusted_proxies = {"127.0.0.1"}
+    trusted_proxies: ClassVar[set[str]] = {"127.0.0.1"}
     client_ip_header = ""
     install_id_hex_len = 12
     _account_url = "https://acme.invalid/acct/1"
@@ -593,9 +588,7 @@ class _IssuingRelay(_StubRelay):
 
 async def _post_issue(relay: _StubRelay, payload: str) -> int:
     async with TestClient(TestServer(create_app(relay))) as client:  # type: ignore[arg-type]
-        resp = await client.post(
-            "/v1/issue", data=payload, headers={"Content-Type": "application/json"}
-        )
+        resp = await client.post("/v1/issue", data=payload, headers={"Content-Type": "application/json"})
         return resp.status
 
 
@@ -607,7 +600,7 @@ def test_relay_issue_rejects_non_finite_timestamp_with_400() -> None:
 def test_relay_issue_reports_acme_timeout_as_502() -> None:
     id_key, host = _relay_identity()
     body = _signed_issue(id_key, _csr(host, [x509.DNSName(host)]))
-    status = asyncio.run(_post_issue(_StubRelay(asyncio.TimeoutError()), json.dumps(body)))
+    status = asyncio.run(_post_issue(_StubRelay(TimeoutError()), json.dumps(body)))
     assert status == 502
 
 
@@ -639,9 +632,7 @@ async def _post_issues(relay: _StubRelay, calls: list[tuple[str, dict[str, str]]
     out: list[tuple[int, dict]] = []
     async with TestClient(TestServer(create_app(relay))) as client:  # type: ignore[arg-type]
         for payload, headers in calls:
-            resp = await client.post(
-                "/v1/issue", data=payload, headers={"Content-Type": "application/json", **headers}
-            )
+            resp = await client.post("/v1/issue", data=payload, headers={"Content-Type": "application/json", **headers})
             out.append((resp.status, await resp.json()))
     return out
 
@@ -846,7 +837,9 @@ async def _gate_requests(calls: list[tuple[str, str, dict[str, str]]]) -> list[t
     out: list[tuple[int, dict]] = []
     async with TestClient(TestServer(create_app(_IssuingRelay()))) as client:  # type: ignore[arg-type]
         for method, path, headers in calls:
-            resp = await client.request(method, path, data="{}", headers={"Content-Type": "application/json", **headers})
+            resp = await client.request(
+                method, path, data="{}", headers={"Content-Type": "application/json", **headers}
+            )
             out.append((resp.status, await resp.json()))
     return out
 
@@ -885,7 +878,10 @@ def test_relay_access_key_is_never_logged(monkeypatch: pytest.MonkeyPatch, caplo
     with caplog.at_level("DEBUG"):
         asyncio.run(
             _gate_requests(
-                [("POST", "/v1/issue", {"X-Openix-Key": "caller-guess"}), ("POST", "/v1/issue", {"X-Openix-Key": "operator-test-key"})]
+                [
+                    ("POST", "/v1/issue", {"X-Openix-Key": "caller-guess"}),
+                    ("POST", "/v1/issue", {"X-Openix-Key": "operator-test-key"}),
+                ]
             )
         )
     logged = "\n".join(r.getMessage() for r in caplog.records)

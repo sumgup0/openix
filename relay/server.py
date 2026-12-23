@@ -17,7 +17,6 @@ Architecture:
 from __future__ import annotations
 
 import asyncio
-import base64
 import hashlib
 import hmac
 import ipaddress
@@ -32,12 +31,6 @@ from pathlib import Path
 from typing import Any
 
 import aiohttp
-from aiohttp import web
-from cryptography import x509
-from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import ed25519, rsa
-
 from acme_client import (
     AcmeClient,
     AcmeError,
@@ -46,6 +39,11 @@ from acme_client import (
     generate_account_key,
     load_account_key_pem,
 )
+from aiohttp import web
+from cryptography import x509
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ed25519, rsa
 
 logging.basicConfig(
     level=os.environ.get("OPENIX_LOG_LEVEL", "INFO"),
@@ -117,9 +115,7 @@ def _install_id(raw_pubkey: bytes, hex_len: int) -> str:
     return hashlib.sha256(raw_pubkey).hexdigest()[:hex_len]
 
 
-def derive_hostname(
-    raw_pubkey: bytes, base_domain: str, hex_len: int = DEFAULT_INSTALL_ID_HEX_LEN
-) -> str:
+def derive_hostname(raw_pubkey: bytes, base_domain: str, hex_len: int = DEFAULT_INSTALL_ID_HEX_LEN) -> str:
     """Deterministically bind a 32-byte Ed25519 public key to its subdomain."""
     return f"u-{_install_id(raw_pubkey, hex_len)}.{base_domain.strip('.').lower()}"
 
@@ -156,9 +152,7 @@ def _parse_trusted_proxies(raw: str) -> set[str]:
         try:
             ipaddress.ip_network(entry, strict=False)
         except ValueError as err:
-            raise ValueError(
-                f"OPENIX_TRUSTED_PROXIES entry {entry!r} is not an IP address or CIDR network"
-            ) from err
+            raise ValueError(f"OPENIX_TRUSTED_PROXIES entry {entry!r} is not an IP address or CIDR network") from err
     return entries
 
 
@@ -215,7 +209,7 @@ def verify_signed_csr(
     try:
         raw_pub = b64u_decode(public_key_b64)
         pub = ed25519.Ed25519PublicKey.from_public_bytes(raw_pub)
-    except Exception as err:  # noqa: BLE001
+    except Exception as err:
         raise ValueError("Invalid Ed25519 public_key_b64") from err
 
     if len(csr_pem.encode("utf-8")) > MAX_CSR_BYTES:
@@ -223,7 +217,7 @@ def verify_signed_csr(
 
     try:
         csr = x509.load_pem_x509_csr(csr_pem.encode("ascii"))
-    except Exception as err:  # noqa: BLE001
+    except Exception as err:
         raise ValueError("Invalid PEM CSR") from err
 
     # cryptography loads a CSR lazily, so these reads can still fail on attacker-shaped input, and
@@ -231,14 +225,14 @@ def verify_signed_csr(
     # handler only maps ValueError to 400; anything else would be an anonymous 500 with a traceback.
     try:
         signature_valid = csr.is_signature_valid
-    except Exception as err:  # noqa: BLE001
+    except Exception as err:
         raise ValueError("Invalid PEM CSR") from err
     if not signature_valid:
         raise ValueError("CSR self-signature is invalid")
 
     try:
         csr_pub = csr.public_key()
-    except Exception as err:  # noqa: BLE001
+    except Exception as err:
         raise ValueError("Invalid PEM CSR") from err
     if not isinstance(csr_pub, rsa.RSAPublicKey) or csr_pub.key_size != 2048:
         raise ValueError("CSR must use an RSA-2048 key (required by Winix C545)")
@@ -260,7 +254,7 @@ def verify_signed_csr(
         san = csr.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
     except x509.ExtensionNotFound as err:
         raise ValueError("CSR must include a SubjectAlternativeName extension") from err
-    except Exception as err:  # noqa: BLE001
+    except Exception as err:
         # e.g. x509.DuplicateExtension or x509.UnsupportedGeneralNameType (x400Address SAN).
         raise ValueError("Invalid PEM CSR") from err
 
@@ -268,9 +262,7 @@ def verify_signed_csr(
     # len(san) == 1 also rejects e-mail/URI/other SAN types that the Worker (hasNonDnsSan) and
     # AWS-style issuers would not treat as the single allowed hostname.
     if len(san) != 1 or dns_names != [expected_host]:
-        raise ValueError(
-            f"CSR SAN must contain only DNS:{expected_host} (got {dns_names})"
-        )
+        raise ValueError(f"CSR SAN must contain only DNS:{expected_host} (got {dns_names})")
 
     cns = csr.subject.get_attributes_for_oid(x509.oid.NameOID.COMMON_NAME)
     if any(str(cn.value).lower() != expected_host for cn in cns):
@@ -351,9 +343,7 @@ class _CeilingWarnings:
 
     def after_charge(self, used: int, limit: int) -> None:
         if limit > 0 and used >= limit * self.NEAR_FRACTION and self._due("near"):
-            _LOGGER.warning(
-                "Global daily issuance at %d/%d (80%% or more of OPENIX_RATE_GLOBAL_DAY)", used, limit
-            )
+            _LOGGER.warning("Global daily issuance at %d/%d (80%% or more of OPENIX_RATE_GLOBAL_DAY)", used, limit)
 
     def hit(self, limit: int) -> None:
         if self._due("hit"):
@@ -375,9 +365,7 @@ class RelayState:
         self.eab_hmac = os.environ.get("OPENIX_ACME_EAB_HMAC", "").strip() or None
         self.data_dir = Path(os.environ.get("OPENIX_DATA_DIR", "/data"))
         self.data_dir.mkdir(parents=True, exist_ok=True)
-        self.account_key_path = Path(
-            os.environ.get("OPENIX_ACME_ACCOUNT_KEY_PATH", str(self.data_dir / "account.key"))
-        )
+        self.account_key_path = Path(os.environ.get("OPENIX_ACME_ACCOUNT_KEY_PATH", str(self.data_dir / "account.key")))
         self.account_meta_path = self.data_dir / "account.json"
 
         self.install_limiter = SlidingWindowLimiter(
@@ -394,9 +382,7 @@ class RelayState:
             window_s=DAY_S,
         )
         # Peers (IPs or CIDR networks) allowed to say who the real client is.
-        self.trusted_proxies = _parse_trusted_proxies(
-            os.environ.get("OPENIX_TRUSTED_PROXIES", "127.0.0.1,::1")
-        )
+        self.trusted_proxies = _parse_trusted_proxies(os.environ.get("OPENIX_TRUSTED_PROXIES", "127.0.0.1,::1"))
         # A single-value client-IP header (e.g. CF-Connecting-IP) is only believed when the
         # operator names it here: a proxy that is not Cloudflare passes a client-set copy through.
         self.client_ip_header = os.environ.get("OPENIX_CLIENT_IP_HEADER", "").strip()
@@ -443,7 +429,9 @@ class RelayState:
             _LOGGER.error(
                 "Cannot read or write the ACME account key %s (%s); the data directory %s must be "
                 "writable by uid 10001 (on the host: mkdir -p data && sudo chown 10001:10001 data)",
-                self.account_key_path, err.strerror or err, self.data_dir,
+                self.account_key_path,
+                err.strerror or err,
+                self.data_dir,
             )
             await self.shutdown(_app)
             raise SystemExit(1) from None
@@ -501,9 +489,7 @@ class RelayState:
         }
 
 
-def _client_ip(
-    request: web.Request, trusted_proxies: Collection[str], client_ip_header: str = ""
-) -> str:
+def _client_ip(request: web.Request, trusted_proxies: Collection[str], client_ip_header: str = "") -> str:
     """The address to rate-limit: the socket peer, unless a trusted proxy vouches for another.
 
     Anything a header yields must parse as an IP; otherwise the socket peer is used, so a
@@ -637,18 +623,14 @@ def create_app(state: RelayState | None = None) -> web.Application:
             ref = secrets.token_hex(8)
             _LOGGER.warning("Issuance failed for %s (ref %s): %s", hostname, ref, err)
             return _upstream_failure(ref)
-        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+        except (TimeoutError, aiohttp.ClientError) as err:
             ref = secrets.token_hex(8)
-            _LOGGER.warning(
-                "ACME server unreachable while issuing for %s (ref %s): %r", hostname, ref, err
-            )
+            _LOGGER.warning("ACME server unreachable while issuing for %s (ref %s): %r", hostname, ref, err)
             return _upstream_failure(ref)
-        except Exception:  # noqa: BLE001
+        except Exception:
             ref = secrets.token_hex(8)
             _LOGGER.exception("Unexpected issuance error for %s (ref %s)", hostname, ref)
-            return web.json_response(
-                {"error": f"Internal issuance error (ref {ref})", "ref": ref}, status=500
-            )
+            return web.json_response({"error": f"Internal issuance error (ref {ref})", "ref": ref}, status=500)
 
         _LOGGER.info("Issued Amazon Root CA 1 cert for %s (expires %s)", hostname, result["not_after"])
         return web.json_response(result, status=200)

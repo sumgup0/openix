@@ -4,10 +4,9 @@ from __future__ import annotations
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
+from openix_harness import DEVICE_ID, FakePurifier, wait_for
 
 from custom_components.openix.const import DOMAIN
-
-from openix_harness import DEVICE_ID, FakePurifier, wait_for
 
 
 async def test_connected_purifier_creates_entities_with_its_reported_state(
@@ -16,9 +15,7 @@ async def test_connected_purifier_creates_entities_with_its_reported_state(
     await hub.async_start_pairing()  # a new purifier only joins when paired in the window
     await purifier.provision(hub.auth_port)
     await purifier.connect()
-    await purifier.report(
-        A02="1", A03="02", A04="03", A07="1", S07="02", S08="42", S14="7", A21="1620"
-    )
+    await purifier.report(A02="1", A03="02", A04="03", A07="1", S07="02", S08="42", S14="7", A21="1620")
     await wait_for(lambda: hub.devices[DEVICE_ID].has_status, message="first report")
     await hub.async_stop_pairing()
     await hass.async_block_till_done()

@@ -5,14 +5,14 @@ from __future__ import annotations
 import json
 
 import pytest
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
+from homeassistant.setup import async_setup_component
+from openix_harness import DEVICE_ID, MAC, Pki
 from pytest_homeassistant.components.diagnostics import (
     get_diagnostics_for_config_entry,
     get_diagnostics_for_device,
 )
-
-from homeassistant.core import HomeAssistant
-from homeassistant.helpers import device_registry as dr
-from homeassistant.setup import async_setup_component
 
 from custom_components.openix.const import (
     CONF_ACME_EAB_HMAC,
@@ -22,8 +22,6 @@ from custom_components.openix.const import (
     CONF_RELAY_ACCESS_KEY,
     CONF_RELAY_URL,
 )
-
-from openix_harness import DEVICE_ID, MAC, Pki
 
 SECRET_BODY = "TOPSECRETKEYBODYTOPSECRETKEYBODY"
 
@@ -103,9 +101,7 @@ RELAY_KEY = "test-relay-key-0123456789"  # obvious dummy, never a real access ke
 @pytest.fixture
 def keyed_entry(hass: HomeAssistant, config_entry):
     """Entry for a private relay, holding its access key (before it is set up)."""
-    hass.config_entries.async_update_entry(
-        config_entry, data={**config_entry.data, CONF_RELAY_ACCESS_KEY: RELAY_KEY}
-    )
+    hass.config_entries.async_update_entry(config_entry, data={**config_entry.data, CONF_RELAY_ACCESS_KEY: RELAY_KEY})
     return config_entry
 
 

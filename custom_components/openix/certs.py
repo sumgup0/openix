@@ -16,15 +16,15 @@ directory (never in config entry JSON and never logged). Manages:
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import logging
 import os
-from pathlib import Path
 import ssl
 import tempfile
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import aiohttp
@@ -74,7 +74,7 @@ class CertStatus:
 def _generate_local_device_ca() -> tuple[str, str]:
     """Generate a 25-year RSA-2048 local CA for authenticating purifiers over mTLS."""
     ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     subject = x509.Name(
         [
             x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Openix Local"),
@@ -147,9 +147,7 @@ def _read_saved_data(path: str) -> Any:
     return envelope.get("data") if isinstance(envelope, dict) else None
 
 
-def mint_purifier_credentials(
-    ca_cert_pem: str, ca_key_pem: str, mac_upper: str
-) -> tuple[str, str]:
+def mint_purifier_credentials(ca_cert_pem: str, ca_key_pem: str, mac_upper: str) -> tuple[str, str]:
     """Mint a 25-year purifier client certificate and PKCS#1 RSA-2048 private key.
 
     CRITICAL: Stock WFM60-SFP201 firmware requires PKCS#1 (`BEGIN RSA PRIVATE KEY`)
@@ -163,7 +161,7 @@ def mint_purifier_credentials(
     ca_key = load_private_key_pem(ca_key_pem)
     dev_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     cn = f"openix-{clean_mac.lower()}"
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
     dev_cert = (
@@ -291,9 +289,7 @@ class OpenixCertStore:
             # fakes keep their data in memory, and their save raises when it fails.
             return
         saved = await asyncio.to_thread(_read_saved_data, path)
-        if not isinstance(saved, dict) or any(
-            saved.get(field) != expected.get(field) for field in _PAIR_FIELDS
-        ):
+        if not isinstance(saved, dict) or any(saved.get(field) != expected.get(field) for field in _PAIR_FIELDS):
             raise CertProvisionError(
                 "The new broker certificate could not be written to Home Assistant's storage "
                 "(is the disk full or read-only?). The previous certificate stays in use.",
@@ -366,14 +362,12 @@ class OpenixCertStore:
 
     def _get_identity_key(self) -> ed25519.Ed25519PrivateKey:
         key = load_private_key_pem(self._data["identity_key_pem"])
-        assert isinstance(key, ed25519.Ed25519PrivateKey)
+        assert isinstance(key, ed25519.Ed25519PrivateKey)  # noqa: S101  (narrows the type; we made this key)
         return key
 
     def mint_device_credentials(self, mac_upper: str) -> tuple[str, str]:
         """Mint a purifier client cert + PKCS#1 private key signed by our Local Device CA."""
-        return mint_purifier_credentials(
-            self.device_ca_cert_pem, self.device_ca_key_pem, mac_upper
-        )
+        return mint_purifier_credentials(self.device_ca_cert_pem, self.device_ca_key_pem, mac_upper)
 
     def get_status(self) -> CertStatus:
         """Return non-secret validation and expiry status of the active server cert."""
@@ -406,7 +400,7 @@ class OpenixCertStore:
                 error=str(err),
             )
 
-        remaining = (not_after - datetime.now(timezone.utc)).total_seconds() / 86400.0
+        remaining = (not_after - datetime.now(UTC)).total_seconds() / 86400.0
         days_left = max(0, int(remaining))
         needs_renewal = remaining <= DEFAULT_CERT_RENEW_BEFORE_DAYS
         return CertStatus(
@@ -478,10 +472,7 @@ class OpenixCertStore:
         directory = directory_url.strip()
 
         # Reuse persisted ACME account key/URL when staying on the same directory
-        if (
-            self._data.get("acme_directory") == directory
-            and self._data.get("acme_account_key_pem")
-        ):
+        if self._data.get("acme_directory") == directory and self._data.get("acme_account_key_pem"):
             acct_key = load_private_key_pem(self._data["acme_account_key_pem"])
             acct_url = self._data.get("acme_account_url")
         else:
@@ -495,12 +486,9 @@ class OpenixCertStore:
         acct_url = await client.ensure_account(eab_kid=eab_kid, eab_hmac=eab_hmac)
         # Do not swap the saved account of a working ACME setup for one on a different
         # directory until an order has actually succeeded (a failed attempt must change nothing).
-        replaces_live_account = (
-            self.mode == CERT_MODE_AWS_ACME and self._data.get("acme_directory") != directory
-        )
+        replaces_live_account = self.mode == CERT_MODE_AWS_ACME and self._data.get("acme_directory") != directory
         if not replaces_live_account and (
-            self._data.get("acme_directory") != directory
-            or self._data.get("acme_account_url") != acct_url
+            self._data.get("acme_directory") != directory or self._data.get("acme_account_url") != acct_url
         ):
             self._data["acme_directory"] = directory
             self._data["acme_account_key_pem"] = dump_private_key_pem(acct_key)
@@ -548,9 +536,7 @@ class OpenixCertStore:
         """Validate and store a user-supplied Amazon Root CA 1 certificate and RSA-2048 key."""
         await self.async_load()
         host = hostname.strip().lower()
-        _, not_after = validate_c545_chain(
-            fullchain_pem, host, private_key_pem=private_key_pem
-        )
+        _, not_after = validate_c545_chain(fullchain_pem, host, private_key_pem=private_key_pem)
         await self._async_commit(
             {
                 "mode": CERT_MODE_MANUAL,
@@ -590,9 +576,7 @@ class OpenixCertStore:
             if self.mode == CERT_MODE_AWS_ACME:
                 if not self.broker_host or not self.acme_directory:
                     raise CertProvisionError("Missing saved AWS ACME configuration for renewal")
-                await self.async_provision_aws_acme(
-                    session, self.broker_host, self.acme_directory
-                )
+                await self.async_provision_aws_acme(session, self.broker_host, self.acme_directory)
                 return True
             # Manual mode cannot auto-renew
             if not status.valid or status.needs_renewal:
@@ -606,9 +590,7 @@ class OpenixCertStore:
 
     async def async_build_ssl_context(self, *, require_client_cert: bool) -> ssl.SSLContext:
         """Build the TLS 1.2 SSLContext off the event loop."""
-        return await asyncio.to_thread(
-            self.build_ssl_context, require_client_cert=require_client_cert
-        )
+        return await asyncio.to_thread(self.build_ssl_context, require_client_cert=require_client_cert)
 
     def build_ssl_context(self, *, require_client_cert: bool) -> ssl.SSLContext:
         """Build a Winix C545-compatible TLS 1.2 SSLContext from stored PEM material."""

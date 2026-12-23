@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
 import json
 import re
 import struct
 import time
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 from .const import (
@@ -106,11 +106,8 @@ def note_seen_attribute(seen: set[str], key: object) -> None:
     """Remember an attribute name a purifier reported, within the bounds described above."""
     if not isinstance(key, str) or key in seen:
         return
-    if key in KNOWN_ATTRIBUTE_KEYS:
-        seen.add(key)
-    elif (
-        ATTRIBUTE_KEY_RE.fullmatch(key)
-        and len(seen - KNOWN_ATTRIBUTE_KEYS) < MAX_UNKNOWN_SEEN_ATTRIBUTES
+    if key in KNOWN_ATTRIBUTE_KEYS or (
+        ATTRIBUTE_KEY_RE.fullmatch(key) and len(seen - KNOWN_ATTRIBUTE_KEYS) < MAX_UNKNOWN_SEEN_ATTRIBUTES
     ):
         seen.add(key)
 
@@ -149,9 +146,7 @@ def parse_mqtt_string(buf: bytes, offset: int) -> tuple[str, int]:
     return buf[offset : offset + str_len].decode("utf-8", errors="replace"), offset + str_len
 
 
-async def read_mqtt_packet(
-    reader: asyncio.StreamReader, *, timeout_s: float = 180.0
-) -> tuple[int, int, bytes] | None:
+async def read_mqtt_packet(reader: asyncio.StreamReader, *, timeout_s: float = 180.0) -> tuple[int, int, bytes] | None:
     """Read one MQTT 3.1.1 packet; returns (pkt_type, flags, body) or None on EOF."""
     try:
         first = await asyncio.wait_for(reader.readexactly(1), timeout=timeout_s)
@@ -177,11 +172,7 @@ async def read_mqtt_packet(
     if remaining > MAX_MQTT_PACKET_SIZE:
         raise ValueError(f"MQTT packet exceeds limit ({remaining} > {MAX_MQTT_PACKET_SIZE})")
 
-    body = (
-        await asyncio.wait_for(reader.readexactly(remaining), timeout=15.0)
-        if remaining > 0
-        else b""
-    )
+    body = await asyncio.wait_for(reader.readexactly(remaining), timeout=15.0) if remaining > 0 else b""
     return pkt_type, flags, body
 
 
@@ -381,16 +372,12 @@ class PurifierState:
             power=bool(data.get("power", False)),
             mode=mode if mode in (MODE_AUTO, MODE_MANUAL) else MODE_AUTO,
             fan_speed=(
-                fan_speed
-                if isinstance(fan_speed, str) and fan_speed in CODE_TO_FAN_SPEED.values()
-                else FAN_OFF
+                fan_speed if isinstance(fan_speed, str) and fan_speed in CODE_TO_FAN_SPEED.values() else FAN_OFF
             ),
             plasmawave=bool(data.get("plasmawave", False)),
             child_lock=bool(raw_lock) if isinstance(raw_lock, bool) else None,
             display_brightness=(
-                brightness
-                if isinstance(brightness, str) and brightness in CODE_TO_BRIGHTNESS.values()
-                else None
+                brightness if isinstance(brightness, str) and brightness in CODE_TO_BRIGHTNESS.values() else None
             ),
             air_quality=aqi if aqi in AQI_CODE_TO_LEVEL.values() else None,
             air_quality_raw=_parse_int(data.get("air_quality_raw")),
@@ -427,9 +414,7 @@ def _parse_int(val: Any) -> int | None:
     return None
 
 
-def apply_winix_event(
-    state: PurifierState, api_no: str, attributes: dict[str, Any]
-) -> dict[str, str]:
+def apply_winix_event(state: PurifierState, api_no: str, attributes: dict[str, Any]) -> dict[str, str]:
     """Reconcile a Winix A210/A220/A230/A240 event into PurifierState.
 
     Returns the normalized string attribute dict for command-confirmation matching
@@ -588,7 +573,7 @@ def build_a211_command(
     model_id: str = "C545",
 ) -> bytes:
     """Build a verified Winix C545 A211 JSON command payload."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     snd_date = now.strftime("%Y%m%d%H%M%S") + f"{now.microsecond // 1000:03d}"
     payload = {
         "header": {"deviceId": device_id, "sndDate": snd_date},

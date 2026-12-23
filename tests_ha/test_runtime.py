@@ -8,14 +8,12 @@ import socket
 import threading
 
 import pytest
-
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
+from openix_harness import DEVICE_ID, FakePurifier, wait_for
 
 from custom_components.openix import hub as hub_module
 from custom_components.openix.certs import OpenixCertStore
-
-from openix_harness import DEVICE_ID, FakePurifier, wait_for
 
 OPENIX_LOGGER = "custom_components.openix"
 

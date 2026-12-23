@@ -4,10 +4,9 @@ from __future__ import annotations
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
+from openix_harness import DEVICE_ID, FakePurifier, wait_for
 
 from custom_components.openix.hub import OpenixHub
-
-from openix_harness import DEVICE_ID, FakePurifier, wait_for
 
 
 async def test_unknown_purifier_cannot_join_while_the_pairing_window_is_closed(

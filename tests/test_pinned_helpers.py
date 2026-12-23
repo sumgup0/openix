@@ -11,17 +11,16 @@ import shutil
 import ssl
 import subprocess
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
+import test_provisioning
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
-
-import test_provisioning
 from openix.provisioning import (
     HelperDigests,
     OpenixPairPageView,
@@ -126,7 +125,7 @@ def test_mac_command_runs_the_helper_only_if_its_hash_matches(
 def test_pinned_mac_command_reports_a_failed_download_as_curl_failing_and_not_as_another_helper(
     tmp_path: Path, shell: str
 ) -> None:
-    res, tmp_dir = _run_mac_command(tmp_path, shell, "echo 'print(\"PARTIAL\")' > \"$4\"; exit 22", form="pinned")
+    res, tmp_dir = _run_mac_command(tmp_path, shell, 'echo \'print("PARTIAL")\' > "$4"; exit 22', form="pinned")
     assert res.returncode == 22, res.stdout + res.stderr
     assert res.stdout == ""
     assert "not the one Home Assistant offered" not in res.stderr
@@ -141,7 +140,8 @@ def test_pinned_mac_command_without_a_working_python3_shows_that_and_not_a_wrong
     # must see that, not "the downloaded helper is not the one Home Assistant offered".
     stub = "echo 'xcode-select: note: No developer tools were found, requesting install.' >&2; exit 1"
     res, tmp_dir = _run_mac_command(
-        tmp_path, shell, "echo 'print(\"HELPER RAN\")' > \"$4\"", form="pinned", stubs={"python3": stub})
+        tmp_path, shell, 'echo \'print("HELPER RAN")\' > "$4"', form="pinned", stubs={"python3": stub}
+    )
     assert res.returncode != 0
     assert "No developer tools were found" in res.stderr
     assert "not the one Home Assistant offered" not in res.stderr, res.stderr
@@ -189,17 +189,24 @@ def test_pinned_windows_command_runs_nothing_when_the_download_fails(
 def _self_signed_context(tmp_path: Path) -> ssl.SSLContext:
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "not-trusted.test")])
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     cert = (
-        x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
-        .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=1))
         .sign(key, hashes.SHA256())
     )
     cert_file, key_file = tmp_path / "cert.pem", tmp_path / "key.pem"
     cert_file.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-    key_file.write_bytes(key.private_bytes(
-        serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()))
+    key_file.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()
+        )
+    )
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(cert_file, key_file)
     return ctx
@@ -212,7 +219,7 @@ def test_pinned_windows_command_works_with_a_certificate_windows_does_not_trust(
     helper = "param([string]$StatusUrl) Write-Output ('HELPER RAN ' + $StatusUrl)"
 
     class Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802
+        def do_GET(self) -> None:
             body = helper.encode("ascii")
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
@@ -231,7 +238,11 @@ def test_pinned_windows_command_works_with_a_certificate_windows_does_not_trust(
             _mac, pinned = pair_commands(base, None, digests)
             _mac, plain = pair_commands(base)
             run = functools.partial(
-                subprocess.run, input="", capture_output=True, text=True, timeout=90,
+                subprocess.run,
+                input="",
+                capture_output=True,
+                text=True,
+                timeout=90,
                 env={**os.environ, "TEMP": str(tmp_path), "TMP": str(tmp_path)},
             )
             refused = run([shell, "-NoProfile", "-Command", plain])
@@ -258,7 +269,7 @@ def test_ps1_helper_reads_the_status_from_a_home_assistant_with_a_self_signed_ce
     assert "Get-Command" not in function.group(0)
 
     class Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802
+        def do_GET(self) -> None:
             body = b'{"active": true, "newly_paired_count": 1, "events": []}'
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
@@ -283,7 +294,9 @@ def test_ps1_helper_reads_the_status_from_a_home_assistant_with_a_self_signed_ce
             )
             res = subprocess.run(
                 [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(probe)],
-                capture_output=True, text=True, timeout=90,
+                capture_output=True,
+                text=True,
+                timeout=90,
             )
         finally:
             server.shutdown()
@@ -309,7 +322,9 @@ def test_ps1_helper_treats_an_oversized_status_as_unreachable(tmp_path: Path, sh
         )
         res = subprocess.run(
             [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(probe)],
-            capture_output=True, text=True, timeout=90,
+            capture_output=True,
+            text=True,
+            timeout=90,
         )
     finally:
         server.shutdown()
@@ -338,7 +353,8 @@ def test_pinned_windows_command_falls_back_to_irm_without_the_windows_curl_and_s
     helper = "param([string]$StatusUrl) Write-Output ('HELPER RAN ' + $StatusUrl); exit 4"
     (tmp_path / "good").mkdir()
     res, tmp_dir = _run_windows_command(
-        tmp_path / "good", shell, helper, before=_NO_SYSTEM_CURL, after='; "status $LASTEXITCODE"', form="pinned")
+        tmp_path / "good", shell, helper, before=_NO_SYSTEM_CURL, after='; "status $LASTEXITCODE"', form="pinned"
+    )
     assert "HELPER RAN http://127.0.0.1:" in res.stdout, res.stdout + res.stderr
     assert res.stdout.rstrip().endswith("status 4")  # the helper's own exit code survives
     assert _windows_temp_files(tmp_dir) == ["openix_pair.ps1"]
@@ -369,7 +385,8 @@ def test_pinned_windows_command_uses_the_windows_curl_and_not_one_found_first_on
     shutil.copyfile(system32 / "hostname.exe", bin_dir / "curl.exe")
     helper = "param([string]$StatusUrl) Write-Output ('HELPER RAN ' + $StatusUrl)"
     res, _tmp_dir = _run_windows_command(
-        tmp_path, shell, helper, form="pinned", env={"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"})
+        tmp_path, shell, helper, form="pinned", env={"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    )
     assert res.returncode == 0, res.stdout + res.stderr
     assert "HELPER RAN http://127.0.0.1:" in res.stdout
 
@@ -377,5 +394,6 @@ def test_pinned_windows_command_uses_the_windows_curl_and_not_one_found_first_on
 @pytest.mark.parametrize("shell", _WINDOWS_SHELLS)
 def test_pinned_windows_command_keeps_the_curl_path_out_of_the_users_session(tmp_path: Path, shell: str) -> None:
     res, _tmp_dir = _run_windows_command(
-        tmp_path, shell, "Write-Output 'HELPER RAN'", before="$c='mine'; ", after='; "c=$c"', form="pinned")
+        tmp_path, shell, "Write-Output 'HELPER RAN'", before="$c='mine'; ", after='; "c=$c"', form="pinned"
+    )
     assert res.stdout.splitlines() == ["HELPER RAN", "c=mine"], res.stdout + res.stderr

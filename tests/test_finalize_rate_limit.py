@@ -24,16 +24,16 @@ from cryptography.hazmat.primitives.asymmetric import ed25519
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "relay"))
 
-from acme_client import AcmeClient, AcmeError  # noqa: E402
-from openix.acme import (  # noqa: E402
+from acme_client import AcmeClient, AcmeError
+from openix.acme import (
     AwsAcmeClient,
     CertProvisionError,
     build_rsa_csr,
     generate_account_key,
     request_relay_certificate,
 )
-from pki_helpers import FakeAcmeServer, TestPKI, server_key  # noqa: E402
-from server import RelayState, create_app  # noqa: E402
+from pki_helpers import FakeAcmeServer, TestPKI, server_key
+from server import RelayState, create_app
 
 HOST = "u-0123456789ab.ox.test"
 RATE_LIMITED = "urn:ietf:params:acme:error:rateLimited"
@@ -207,9 +207,7 @@ def test_a_wait_that_would_leave_too_little_time_for_signing_is_not_started(
     assert len(clock.sleeps) == 1
 
 
-def test_slow_finalize_answers_count_towards_the_retry_time(
-    pki: TestPKI, clock: VirtualClock, issue: Issue
-) -> None:
+def test_slow_finalize_answers_count_towards_the_retry_time(pki: TestPKI, clock: VirtualClock, issue: Issue) -> None:
     fake = FakeAcmeServer(pki)
     refuse_finalize(fake, 99, before_reply=lambda: clock.advance(9.0))
 

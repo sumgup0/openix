@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
 import contextlib
 import json
 import os
-from pathlib import Path
 import ssl
 import tempfile
+from collections.abc import AsyncIterator
+from pathlib import Path
 
 import pytest
-
 from openix.certs import OpenixCertStore
 from openix.const import RECONNECT_GRACE_S
 from openix.mqtt_server import OpenixCommandError, OpenixMqttServer
@@ -26,9 +25,9 @@ from openix.protocol import (
     read_mqtt_packet,
 )
 from test_servers_e2e import (
-    _MemoryStore,
     _build_connect_pkt,
     _build_subscribe_pkt,
+    _MemoryStore,
     _seed_test_server_cert,
 )
 
@@ -83,11 +82,7 @@ class FakePurifier:
                 },
             }
         ).encode()
-        self.writer.write(
-            build_mqtt_publish(
-                f"Winix/Event/Air01/C545/{DEV_ID}", message, qos=1, packet_id=self._pid
-            )
-        )
+        self.writer.write(build_mqtt_publish(f"Winix/Event/Air01/C545/{DEV_ID}", message, qos=1, packet_id=self._pid))
         await self.writer.drain()
 
     async def close(self) -> None:
@@ -131,9 +126,7 @@ async def _session(
         ctx.set_ciphers("AES128-SHA256:AES256-SHA256")
         ctx.load_verify_locations(cadata=server_cert)
         ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
-        reader, writer = await asyncio.open_connection(
-            "127.0.0.1", port, ssl=ctx, server_hostname="localhost"
-        )
+        reader, writer = await asyncio.open_connection("127.0.0.1", port, ssl=ctx, server_hostname="localhost")
 
     writer.write(_build_connect_pkt("c545-ops"))
     await writer.drain()
