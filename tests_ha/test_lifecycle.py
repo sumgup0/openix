@@ -78,9 +78,7 @@ async def test_saved_state_and_restore_setting_survive_a_restart(
 ) -> None:
     purifier: FakePurifier = await online(A02="1", A03="02", A04="02", A07="1")
     restore_id = entities.id("switch", "restore_after_power_loss")
-    await hass.services.async_call(
-        "switch", "turn_off", {"entity_id": restore_id}, blocking=True
-    )
+    await hass.services.async_call("switch", "turn_off", {"entity_id": restore_id}, blocking=True)
 
     assert await hass.config_entries.async_unload(config_entry.entry_id)
     await hass.async_block_till_done()
@@ -113,9 +111,7 @@ async def _power_cut_and_reconnect(purifier: FakePurifier) -> None:
     await purifier.send("A210", dict(purifier.attrs))
 
 
-async def test_power_outage_restore_turns_the_purifier_back_on_as_it_was(
-    hass: HomeAssistant, online, entities
-) -> None:
+async def test_power_outage_restore_turns_the_purifier_back_on_as_it_was(hass: HomeAssistant, online, entities) -> None:
     # Manual / High with PlasmaWave off (a cold boot defaults PlasmaWave to on)
     purifier: FakePurifier = await online(A02="1", A03="02", A04="03", A07="0")
     fan_id = entities.id("fan", "fan")
@@ -123,8 +119,7 @@ async def test_power_outage_restore_turns_the_purifier_back_on_as_it_was(
     await _power_cut_and_reconnect(purifier)
 
     await wait_for(
-        lambda: purifier.received
-        == [("A02", "1"), ("A03", "02"), ("A04", "03"), ("A07", "0")],
+        lambda: purifier.received == [("A02", "1"), ("A03", "02"), ("A04", "03"), ("A07", "0")],
         timeout_s=6.0,
         message="restore commands",
     )
@@ -135,9 +130,7 @@ async def test_power_outage_restore_turns_the_purifier_back_on_as_it_was(
     assert _state(hass, entities.id("switch", "plasmawave")) == "off"
 
 
-async def test_power_outage_restore_does_nothing_when_switched_off(
-    hass: HomeAssistant, online, entities
-) -> None:
+async def test_power_outage_restore_does_nothing_when_switched_off(hass: HomeAssistant, online, entities) -> None:
     purifier: FakePurifier = await online(A02="1", A03="02", A04="03")
     fan_id = entities.id("fan", "fan")
     await hass.services.async_call(

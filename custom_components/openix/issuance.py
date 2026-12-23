@@ -166,8 +166,7 @@ class CertificateLedger:
         """Issued for this purifier and not used yet, so it may replace the pin."""
         now = self._now()
         offered = any(
-            offer.pin.fingerprint == fingerprint and self._fresh(offer, now)
-            for offer in self._next.get(device_id, ())
+            offer.pin.fingerprint == fingerprint and self._fresh(offer, now) for offer in self._next.get(device_id, ())
         )
         if self._window_for is not None:
             # Issued records go by MAC, and a purifier paired twice with an older version has

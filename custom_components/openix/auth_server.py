@@ -52,9 +52,7 @@ _MAX_PENDING_TOKENS = 64  # LAN noise must not be able to grow the token table w
 # one router with a stale attempt each. No client certificate is asked for here, so a finished
 # handshake proves nothing; what frees those connections is the 15 s request timeout and, for a
 # client that got its answer but never closes, `SOCKET_CLOSE_TIMEOUT_S` (asyncio waits 30 s).
-AUTH_LIMITS = ListenerLimits(
-    connections=32, connections_per_host=16, handshakes=16, handshakes_per_host=8
-)
+AUTH_LIMITS = ListenerLimits(connections=32, connections_per_host=16, handshakes=16, handshakes_per_host=8)
 
 
 def new_window_key() -> str:
@@ -266,9 +264,7 @@ class OpenixAuthServer:
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
 
-    async def _handle_client(
-        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
-    ) -> None:
+    async def _handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         self._active_writers.add(writer)
         peer = writer.get_extra_info("peername")
         peer_ip = peer[0] if isinstance(peer, tuple) and peer else "unknown"
@@ -293,9 +289,7 @@ class OpenixAuthServer:
                 return
             method, path = parts[0].upper(), parts[1].split("?", 1)[0]
             if method != "GET":
-                writer.write(
-                    _http_json_response(405, "Method Not Allowed", {"error": "GET only"})
-                )
+                writer.write(_http_json_response(405, "Method Not Allowed", {"error": "GET only"}))
                 await writer.drain()
                 return
 
@@ -309,7 +303,11 @@ class OpenixAuthServer:
                     _http_json_response(
                         500,
                         "Internal Server Error",
-                        {"headers": {"resultCode": "F500", "resultMessage": "internal error"}, "body": {}, "statusCode": 500},
+                        {
+                            "headers": {"resultCode": "F500", "resultMessage": "internal error"},
+                            "body": {},
+                            "statusCode": 500,
+                        },
                     )
                 )
                 await writer.drain()
@@ -451,9 +449,7 @@ class OpenixAuthServer:
                 self._on_minting(mac_upper, peer_ip)
             # RSA-2048 key generation takes 0.1-2+ s: never on the event loop (it would stall the
             # MQTT broker and every other purifier's handshake while a unit is pairing).
-            device_cert_pem, private_key_pem = await asyncio.to_thread(
-                self._certs.mint_device_credentials, mac_upper
-            )
+            device_cert_pem, private_key_pem = await asyncio.to_thread(self._certs.mint_device_credentials, mac_upper)
             # It may have connected meanwhile with the certificate from an earlier request
             if self._refused(mac_upper, peer_ip):
                 return _rejected_response()

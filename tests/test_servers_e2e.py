@@ -101,9 +101,7 @@ async def _https_get(port: int, path: str, server_ca_pem: str) -> dict[str, Any]
     ctx.load_verify_locations(cadata=server_ca_pem)
     ctx.check_hostname = True
 
-    reader, writer = await asyncio.open_connection(
-        "127.0.0.1", port, ssl=ctx, server_hostname="localhost"
-    )
+    reader, writer = await asyncio.open_connection("127.0.0.1", port, ssl=ctx, server_hostname="localhost")
     try:
         req = f"GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n".encode("ascii")
         writer.write(req)
@@ -159,18 +157,14 @@ def test_full_local_auth_then_mtls_mqtt_control_e2e() -> None:
             assert len(token) == 10
 
             # Step 2: Purifier calls /auth/register/auth/{MAC}/{TOKEN}
-            r2 = await _https_get(
-                auth_port, f"/auth/register/auth/AABBCC112233/{token}", srv_cert_pem
-            )
+            r2 = await _https_get(auth_port, f"/auth/register/auth/AABBCC112233/{token}", srv_cert_pem)
             assert r2["headers"]["resultCode"] == "S100"
             dev_cert_pem = r2["body"]["deviceCert"]
             dev_key_pem = r2["body"]["privateKey"]
             assert dev_key_pem.startswith("-----BEGIN RSA PRIVATE KEY-----")
 
             # Token replay must fail with F100
-            r2_replay = await _https_get(
-                auth_port, f"/auth/register/auth/AABBCC112233/{token}", srv_cert_pem
-            )
+            r2_replay = await _https_get(auth_port, f"/auth/register/auth/AABBCC112233/{token}", srv_cert_pem)
             assert r2_replay["headers"]["resultCode"] == "F100"
 
             # Step 3: Purifier connects to OpenixMqttServer with strict mTLS using minted creds
@@ -212,9 +206,7 @@ def test_full_local_auth_then_mtls_mqtt_control_e2e() -> None:
                             "values": {"apiNo": "A100", "deviceGroup": "Air01", "modelId": "C545"},
                         }
                     ).encode()
-                    writer.write(
-                        build_mqtt_publish(f"Winix/Conn/Air01/C545/{dev_id}", a100, qos=1, packet_id=2)
-                    )
+                    writer.write(build_mqtt_publish(f"Winix/Conn/Air01/C545/{dev_id}", a100, qos=1, packet_id=2))
                     a210 = json.dumps(
                         {
                             "header": {"deviceId": dev_id},
@@ -235,9 +227,7 @@ def test_full_local_auth_then_mtls_mqtt_control_e2e() -> None:
                             },
                         }
                     ).encode()
-                    writer.write(
-                        build_mqtt_publish(f"Winix/Event/Air01/C545/{dev_id}", a210, qos=1, packet_id=3)
-                    )
+                    writer.write(build_mqtt_publish(f"Winix/Event/Air01/C545/{dev_id}", a210, qos=1, packet_id=3))
                     await writer.drain()
                     # Drain 2 PUBACKs
                     assert (await read_mqtt_packet(reader))[0] == MQTT_PUBACK
@@ -251,9 +241,7 @@ def test_full_local_auth_then_mtls_mqtt_control_e2e() -> None:
                     assert dev.state.fan_speed == "low"
 
                     # Step 4: Send A211 command from HA -> mock purifier receives & replies A210
-                    cmd_task = asyncio.create_task(
-                        mqtt_srv.async_send_command(dev_id, "A04", "05")
-                    )
+                    cmd_task = asyncio.create_task(mqtt_srv.async_send_command(dev_id, "A04", "05"))
                     pkt = await read_mqtt_packet(reader)
                     assert pkt is not None and pkt[0] == MQTT_PUBLISH
                     topic, qos, pid, cmd_payload = parse_mqtt_publish(pkt[1], pkt[2])
@@ -281,11 +269,7 @@ def test_full_local_auth_then_mtls_mqtt_control_e2e() -> None:
                             },
                         }
                     ).encode()
-                    writer.write(
-                        build_mqtt_publish(
-                            f"Winix/Event/Air01/C545/{dev_id}", a210_turbo, qos=1, packet_id=4
-                        )
-                    )
+                    writer.write(build_mqtt_publish(f"Winix/Event/Air01/C545/{dev_id}", a210_turbo, qos=1, packet_id=4))
                     await writer.drain()
 
                     ok = await cmd_task
@@ -458,9 +442,7 @@ def test_a100_reconnect_preserves_state_and_power_outage_cold_boot_triggers_resu
 
             assert len(boot_events) == 1
             assert boot_events[0][0] == dev_id
-            assert boot_events[0][1] == PowerOutageSnapshot(
-                mode="manual", fan_speed="high", plasmawave=True
-            )
+            assert boot_events[0][1] == PowerOutageSnapshot(mode="manual", fan_speed="high", plasmawave=True)
 
             # 3) If purifier was OFF before power outage, cold boot must NOT trigger resume!
             w2.close()
@@ -538,9 +520,7 @@ def test_non_c545_model_c710_subscribe_events_and_command() -> None:
                             },
                         }
                     ).encode()
-                    writer.write(
-                        build_mqtt_publish(f"Winix/Event/Air01/C710_US/{dev_id}", a210, qos=1, packet_id=2)
-                    )
+                    writer.write(build_mqtt_publish(f"Winix/Event/Air01/C710_US/{dev_id}", a210, qos=1, packet_id=2))
                     await writer.drain()
                     assert (await read_mqtt_packet(reader))[0] == MQTT_PUBACK
                     await asyncio.sleep(0.05)

@@ -82,11 +82,7 @@ class FakePurifier:
                 },
             }
         ).encode()
-        self.writer.write(
-            build_mqtt_publish(
-                f"Winix/Event/Air01/C545/{DEV_ID}", message, qos=1, packet_id=self._pid
-            )
-        )
+        self.writer.write(build_mqtt_publish(f"Winix/Event/Air01/C545/{DEV_ID}", message, qos=1, packet_id=self._pid))
         await self.writer.drain()
 
     async def close(self) -> None:
@@ -130,9 +126,7 @@ async def _session(
         ctx.set_ciphers("AES128-SHA256:AES256-SHA256")
         ctx.load_verify_locations(cadata=server_cert)
         ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
-        reader, writer = await asyncio.open_connection(
-            "127.0.0.1", port, ssl=ctx, server_hostname="localhost"
-        )
+        reader, writer = await asyncio.open_connection("127.0.0.1", port, ssl=ctx, server_hostname="localhost")
 
     writer.write(_build_connect_pkt("c545-ops"))
     await writer.drain()

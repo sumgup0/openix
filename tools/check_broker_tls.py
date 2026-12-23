@@ -21,9 +21,7 @@ def amazon_root() -> bytes:
 
 
 def check(hostname: str, chain: Path, key: Path, root: bytes) -> str:
-    usage = subprocess.check_output(
-        ["openssl", "x509", "-in", str(chain), "-noout", "-ext", "keyUsage"], text=True
-    )
+    usage = subprocess.check_output(["openssl", "x509", "-in", str(chain), "-noout", "-ext", "keyUsage"], text=True)
     if "Key Encipherment" not in usage:
         raise ValueError("server certificate lacks Key Encipherment for static RSA")
 

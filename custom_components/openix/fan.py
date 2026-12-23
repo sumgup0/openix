@@ -45,10 +45,7 @@ class OpenixPurifierFan(OpenixEntity, FanEntity):
     _attr_name = None
     _attr_translation_key = "purifier"
     _attr_supported_features = (
-        FanEntityFeature.TURN_ON
-        | FanEntityFeature.TURN_OFF
-        | FanEntityFeature.SET_SPEED
-        | FanEntityFeature.PRESET_MODE
+        FanEntityFeature.TURN_ON | FanEntityFeature.TURN_OFF | FanEntityFeature.SET_SPEED | FanEntityFeature.PRESET_MODE
     )
     _attr_speed_count = len(ORDERED_NAMED_FAN_SPEEDS)
     _attr_preset_modes = PRESET_MODES

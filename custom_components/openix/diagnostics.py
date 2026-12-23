@@ -72,9 +72,7 @@ def _scrub(value: Any, pattern: re.Pattern[str] | None) -> Any:
     return value
 
 
-def _purifier(
-    hub: OpenixHub, dev: OpenixDevice, now_wall: float, now_mono: float
-) -> dict[str, Any]:
+def _purifier(hub: OpenixHub, dev: OpenixDevice, now_wall: float, now_mono: float) -> dict[str, Any]:
     pin = hub.certificate_pin(dev.device_id)
     return {
         "device_id": dev.device_id,
@@ -86,12 +84,8 @@ def _purifier(
         "device_group": dev.device_group,
         "connected": dev.connected,
         "reachable": dev.reachable,
-        "seconds_since_last_message": (
-            round(now_wall - dev.last_seen, 1) if dev.last_seen else None
-        ),
-        "seconds_since_link_lost": (
-            round(now_mono - dev.link_lost_at, 1) if dev.link_lost_at is not None else None
-        ),
+        "seconds_since_last_message": (round(now_wall - dev.last_seen, 1) if dev.last_seen else None),
+        "seconds_since_link_lost": (round(now_mono - dev.link_lost_at, 1) if dev.link_lost_at is not None else None),
         "certificate": {"pinned": pin is not None, "origin": pin.origin if pin else None},
         "restore_after_power_loss": dev.restore_after_power_loss,
         "session": {
@@ -139,9 +133,7 @@ def _finish(hub: OpenixHub, data: dict[str, Any]) -> dict[str, Any]:
     return scrubbed
 
 
-async def async_get_config_entry_diagnostics(
-    hass: HomeAssistant, entry: OpenixConfigEntry
-) -> dict[str, Any]:
+async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: OpenixConfigEntry) -> dict[str, Any]:
     """Diagnostics for the whole integration."""
     hub = entry.runtime_data
     now_wall, now_mono = time.time(), time.monotonic()
@@ -150,9 +142,7 @@ async def async_get_config_entry_diagnostics(
         {
             "entry": {"data": dict(entry.data), "options": dict(entry.options)},
             **_hub_summary(hub),
-            "purifiers": [
-                _purifier(hub, dev, now_wall, now_mono) for dev in hub.devices.values()
-            ],
+            "purifiers": [_purifier(hub, dev, now_wall, now_mono) for dev in hub.devices.values()],
         },
     )
 

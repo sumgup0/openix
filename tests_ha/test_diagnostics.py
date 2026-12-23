@@ -101,9 +101,7 @@ RELAY_KEY = "test-relay-key-0123456789"  # obvious dummy, never a real access ke
 @pytest.fixture
 def keyed_entry(hass: HomeAssistant, config_entry):
     """Entry for a private relay, holding its access key (before it is set up)."""
-    hass.config_entries.async_update_entry(
-        config_entry, data={**config_entry.data, CONF_RELAY_ACCESS_KEY: RELAY_KEY}
-    )
+    hass.config_entries.async_update_entry(config_entry, data={**config_entry.data, CONF_RELAY_ACCESS_KEY: RELAY_KEY})
     return config_entry
 
 

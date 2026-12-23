@@ -74,11 +74,7 @@ class OpenixSleepSwitch(OpenixEntity, SwitchEntity):
         if not dev or not dev.has_status:
             return None
         # Auto running at sleep speed in a dark room is Auto, not Sleep mode
-        return bool(
-            dev.state.power
-            and dev.state.fan_speed == FAN_SLEEP
-            and dev.state.mode != MODE_AUTO
-        )
+        return bool(dev.state.power and dev.state.fan_speed == FAN_SLEEP and dev.state.mode != MODE_AUTO)
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         # Powers the purifier on first when needed

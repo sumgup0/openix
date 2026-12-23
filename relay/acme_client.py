@@ -24,12 +24,8 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
-AMAZON_ROOT_CA_1_SHA256 = (
-    "8ecde6884f3d87b1125ba31ac3fcb13d7016de7f57cc904fe1cb97c6ae98196e"
-)
-AMAZON_ROOT_CA_1_CROSS_SIGNED_SHA256 = (
-    "87dcd4dc74640a322cd205552506d1be64f12596258096544986b4850bc72706"
-)
+AMAZON_ROOT_CA_1_SHA256 = "8ecde6884f3d87b1125ba31ac3fcb13d7016de7f57cc904fe1cb97c6ae98196e"
+AMAZON_ROOT_CA_1_CROSS_SIGNED_SHA256 = "87dcd4dc74640a322cd205552506d1be64f12596258096544986b4850bc72706"
 
 
 class AcmeError(Exception):
@@ -180,41 +176,28 @@ def validate_c545_chain(fullchain_pem: str, expected_hostname: str) -> tuple[dat
         raise AcmeError("Certificate missing SubjectAlternativeName") from err
 
     if expected_hostname.lower() not in dns_names:
-        raise AcmeError(
-            f"Certificate SANs {dns_names} do not include expected hostname {expected_hostname}"
-        )
+        raise AcmeError(f"Certificate SANs {dns_names} do not include expected hostname {expected_hostname}")
 
     # Check if Amazon Root CA 1 (self-signed or Starfield cross-signed) is in chain,
     # or any non-self-signed cert in chain is directly issued by Amazon Root CA 1 (O=Amazon)
     has_amazon_root = any(
-        c.fingerprint(hashes.SHA256()).hex()
-        in (AMAZON_ROOT_CA_1_SHA256, AMAZON_ROOT_CA_1_CROSS_SIGNED_SHA256)
+        c.fingerprint(hashes.SHA256()).hex() in (AMAZON_ROOT_CA_1_SHA256, AMAZON_ROOT_CA_1_CROSS_SIGNED_SHA256)
         for c in certs
     )
     if not has_amazon_root:
         for c in certs:
             if c.issuer == c.subject:
                 continue
-            issuer_cns = [
-                attr.value for attr in c.issuer.get_attributes_for_oid(x509.oid.NameOID.COMMON_NAME)
-            ]
-            issuer_orgs = [
-                attr.value for attr in c.issuer.get_attributes_for_oid(x509.oid.NameOID.ORGANIZATION_NAME)
-            ]
+            issuer_cns = [attr.value for attr in c.issuer.get_attributes_for_oid(x509.oid.NameOID.COMMON_NAME)]
+            issuer_orgs = [attr.value for attr in c.issuer.get_attributes_for_oid(x509.oid.NameOID.ORGANIZATION_NAME)]
             if issuer_cns == ["Amazon Root CA 1"] and issuer_orgs == ["Amazon"]:
                 has_amazon_root = True
                 break
     if not has_amazon_root:
-        raise AcmeError(
-            "Certificate does not chain to Amazon Root CA 1 (required by stock Winix C545 firmware)"
-        )
+        raise AcmeError("Certificate does not chain to Amazon Root CA 1 (required by stock Winix C545 firmware)")
 
-    not_before = getattr(leaf, "not_valid_before_utc", None) or leaf.not_valid_before.replace(
-        tzinfo=UTC
-    )
-    not_after = getattr(leaf, "not_valid_after_utc", None) or leaf.not_valid_after.replace(
-        tzinfo=UTC
-    )
+    not_before = getattr(leaf, "not_valid_before_utc", None) or leaf.not_valid_before.replace(tzinfo=UTC)
+    not_after = getattr(leaf, "not_valid_after_utc", None) or leaf.not_valid_after.replace(tzinfo=UTC)
     return not_before, not_after
 
 
@@ -313,9 +296,7 @@ class AcmeClient:
 
             body = json.dumps(_sign_jws(self._account_key, protected, payload)).encode("utf-8")
             headers = {"Content-Type": "application/jose+json"}
-            async with self._session.post(
-                url, data=body, headers=headers, timeout=self._timeout
-            ) as resp:
+            async with self._session.post(url, data=body, headers=headers, timeout=self._timeout) as resp:
                 if "Replay-Nonce" in resp.headers:
                     self._nonce = resp.headers["Replay-Nonce"]
                 raw = await resp.read()
@@ -345,9 +326,7 @@ class AcmeClient:
         if contact_email:
             payload["contact"] = [f"mailto:{contact_email}"]
         if eab_kid and eab_hmac:
-            payload["externalAccountBinding"] = _build_eab(
-                jwk, new_account_url, eab_kid, eab_hmac
-            )
+            payload["externalAccountBinding"] = _build_eab(jwk, new_account_url, eab_kid, eab_hmac)
 
         status, headers, raw = await self._post(new_account_url, payload, use_jwk=True)
         if status not in (200, 201):
@@ -374,10 +353,7 @@ class AcmeClient:
         order_payload = {"identifiers": [{"type": "dns", "value": hostname}]}
         status, headers, raw = await self._post(directory["newOrder"], order_payload)
         if status not in (200, 201):
-            raise AcmeError(
-                f"ACME newOrder for {hostname} failed ({status}): "
-                f"{raw.decode('utf-8', 'replace')[:400]}"
-            )
+            raise AcmeError(f"ACME newOrder for {hostname} failed ({status}): {raw.decode('utf-8', 'replace')[:400]}")
         order_url = headers.get("Location") or headers.get("location")
         order = json.loads(raw.decode("utf-8"))
 
@@ -410,9 +386,7 @@ class AcmeClient:
                 await asyncio.sleep(delay)
                 f_status, f_headers, f_raw = await self._post(finalize_url, finalize_payload)
             if f_status not in (200, 201):
-                raise AcmeError(
-                    f"ACME finalize failed ({f_status}): {f_raw.decode('utf-8', 'replace')[:400]}"
-                )
+                raise AcmeError(f"ACME finalize failed ({f_status}): {f_raw.decode('utf-8', 'replace')[:400]}")
             order = json.loads(f_raw.decode("utf-8"))
 
         # The order is polled at least once: slow finalize retries can use up the deadline although

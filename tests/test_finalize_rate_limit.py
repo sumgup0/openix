@@ -207,9 +207,7 @@ def test_a_wait_that_would_leave_too_little_time_for_signing_is_not_started(
     assert len(clock.sleeps) == 1
 
 
-def test_slow_finalize_answers_count_towards_the_retry_time(
-    pki: TestPKI, clock: VirtualClock, issue: Issue
-) -> None:
+def test_slow_finalize_answers_count_towards_the_retry_time(pki: TestPKI, clock: VirtualClock, issue: Issue) -> None:
     fake = FakeAcmeServer(pki)
     refuse_finalize(fake, 99, before_reply=lambda: clock.advance(9.0))
 

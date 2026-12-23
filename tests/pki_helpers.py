@@ -136,9 +136,7 @@ class TestPKI:
                 x509.SubjectAlternativeName([x509.DNSName(n) for n in names]), critical=False
             )
         if with_key_usage:
-            builder = builder.add_extension(
-                _key_usage(key_encipherment=key_encipherment), critical=True
-            )
+            builder = builder.add_extension(_key_usage(key_encipherment=key_encipherment), critical=True)
         return builder.sign(signer, hashes.SHA256())
 
     def fullchain(self, leaf: x509.Certificate, *, include_root: bool = True) -> str:
@@ -171,9 +169,7 @@ def _public_key_from_jwk(jwk: dict[str, str]) -> Any:
 def _verify_signature(public_key: Any, alg: str, signing_input: bytes, sig: bytes) -> None:
     if alg in ("ES256", "ES384"):
         size = 32 if alg == "ES256" else 48
-        der = encode_dss_signature(
-            int.from_bytes(sig[:size], "big"), int.from_bytes(sig[size:], "big")
-        )
+        der = encode_dss_signature(int.from_bytes(sig[:size], "big"), int.from_bytes(sig[size:], "big"))
         public_key.verify(der, signing_input, ec.ECDSA(hashes.SHA256() if alg == "ES256" else hashes.SHA384()))
     elif alg == "RS256":
         public_key.verify(sig, signing_input, padding.PKCS1v15(), hashes.SHA256())
@@ -232,9 +228,7 @@ class FakeAcmeServer:
         return resp
 
     def _json(self, status: int, body: Any, **headers: str) -> web.StreamResponse:
-        resp = web.Response(
-            status=status, text=json.dumps(body), content_type="application/json", headers=headers
-        )
+        resp = web.Response(status=status, text=json.dumps(body), content_type="application/json", headers=headers)
         return self._reply(resp)
 
     def _problem(self, status: int, kind: str, detail: str = "") -> web.StreamResponse:
@@ -392,9 +386,7 @@ class FakeAcmeServer:
         order = self.orders[request.match_info["oid"]]
         if payload != "":
             return self._problem(400, "malformed", "certificate download must be POST-as-GET")
-        return self._reply(
-            web.Response(text=order["cert_pem"], content_type="application/pem-certificate-chain")
-        )
+        return self._reply(web.Response(text=order["cert_pem"], content_type="application/pem-certificate-chain"))
 
 
 # ----------------------------------------------------------------------------- fake relay
@@ -422,9 +414,7 @@ class FakeRelay:
         self.app.router.add_post("/v1/issue", self._issue)
 
     @web.middleware
-    async def _key_gate(
-        self, request: web.Request, handler: Callable[[web.Request], Any]
-    ) -> web.StreamResponse:
+    async def _key_gate(self, request: web.Request, handler: Callable[[web.Request], Any]) -> web.StreamResponse:
         provided = request.headers.get("X-Openix-Key")
         self.seen_keys.append((request.path, provided))
         if self.required_key is not None and provided != self.required_key:
@@ -457,16 +447,12 @@ class FakeRelay:
         csr_hash = hashlib.sha256(csr.public_bytes(serialization.Encoding.DER)).hexdigest()
         message = f"openix-issue:{data['timestamp']}:{csr_hash}".encode("ascii")
         try:
-            ed25519.Ed25519PublicKey.from_public_bytes(raw_pub).verify(
-                b64u_decode(data["signature_b64"]), message
-            )
+            ed25519.Ed25519PublicKey.from_public_bytes(raw_pub).verify(b64u_decode(data["signature_b64"]), message)
         except Exception:  # noqa: BLE001
             return web.json_response({"error": "bad signature"}, status=403)
         host = derive_relay_hostname(raw_pub, self.base_domain)
         self.issued_for.append(host)
-        return web.json_response(
-            {"fullchain_pem": self.pki.issue(csr.public_key(), host, **self.leaf_kwargs)}
-        )
+        return web.json_response({"fullchain_pem": self.pki.issue(csr.public_key(), host, **self.leaf_kwargs)})
 
 
 def ok_text(text: str, status: int = 200) -> Callable[[web.Request], web.StreamResponse]:

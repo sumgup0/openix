@@ -72,9 +72,7 @@ from .provisioning import helper_digests, pair_commands
 
 _LOGGER = logging.getLogger(__name__)
 
-_HOSTNAME_RE = re.compile(
-    r"^(?=.{4,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$"
-)
+_HOSTNAME_RE = re.compile(r"^(?=.{4,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$")
 
 
 def _clean_host(raw: Any) -> str:
@@ -107,9 +105,7 @@ def _ha_ip(hass: HomeAssistant) -> str:
 def _ha_base_url(hass: HomeAssistant) -> str:
     """URL a computer on the LAN can use to reach Home Assistant (honours Internal URL)."""
     try:
-        return get_url(
-            hass, allow_external=False, allow_cloud=False, allow_ip=True, prefer_external=False
-        ).rstrip("/")
+        return get_url(hass, allow_external=False, allow_cloud=False, allow_ip=True, prefer_external=False).rstrip("/")
     except NoURLAvailableError:
         port = getattr(hass.http, "server_port", 8123) or 8123
         scheme = "https" if getattr(hass.http, "ssl_certificate", None) else "http"
@@ -178,9 +174,7 @@ async def _get_cert_store(hass: HomeAssistant, entry: ConfigEntry | None = None)
     if hub is not None:
         return hub.cert_store
     # atomic_writes as in hub.py: fsync before the rename, the file holds the broker key
-    store = OpenixCertStore(
-        Store(hass, STORAGE_VERSION, STORAGE_KEY, private=True, atomic_writes=True)
-    )
+    store = OpenixCertStore(Store(hass, STORAGE_VERSION, STORAGE_KEY, private=True, atomic_writes=True))
     await store.async_load()
     return store
 
@@ -203,9 +197,7 @@ async def _switch_to_relay(
 ) -> tuple[str, dict[str, Any]]:
     """Provision via the relay; return the (title, data) the entry gets."""
     store = await _get_cert_store(hass, entry)
-    res = await store.async_provision_relay(
-        async_get_clientsession(hass), relay_url, relay_access_key=access_key
-    )
+    res = await store.async_provision_relay(async_get_clientsession(hass), relay_url, relay_access_key=access_key)
     return f"Openix ({res.hostname})", _with_relay_access_key(
         {
             **entry.data,
@@ -276,8 +268,7 @@ def _validate_ports(
             suggested = pick_free_port(max(DEFAULT_MQTT_PORT, mqtt_port + 1))
             return (
                 "mqtt_port_busy",
-                f"Port {mqtt_port} is already in use on Home Assistant ({err}). "
-                f"Try free port {suggested}.",
+                f"Port {mqtt_port} is already in use on Home Assistant ({err}). Try free port {suggested}.",
             )
     if auth_port != active_auth_port:
         ok, err = check_port_available(auth_port)
@@ -304,9 +295,7 @@ class OpenixConfigFlow(ConfigFlow, domain=DOMAIN):
         self._acme_directory: str = ""
         self._last_error_detail: str = ""
 
-    async def async_step_user(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Step 1: Choose how to obtain the Amazon Root CA 1 broker certificate."""
         await self.async_set_unique_id(DOMAIN)
         self._abort_if_unique_id_configured()
@@ -321,14 +310,10 @@ class OpenixConfigFlow(ConfigFlow, domain=DOMAIN):
 
         return self.async_show_form(
             step_id="user",
-            data_schema=vol.Schema(
-                {vol.Required(CONF_CERT_MODE, default=CERT_MODE_RELAY): _mode_selector()}
-            ),
+            data_schema=vol.Schema({vol.Required(CONF_CERT_MODE, default=CERT_MODE_RELAY): _mode_selector()}),
         )
 
-    async def async_step_relay(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_relay(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Step 2a: Zero-AWS Quick Setup via stateless certificate relay."""
         errors: dict[str, str] = {}
         detail = ""
@@ -378,9 +363,7 @@ class OpenixConfigFlow(ConfigFlow, domain=DOMAIN):
             description_placeholders={"error_detail": detail or "None"},
         )
 
-    async def async_step_aws_acme(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_aws_acme(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Step 2b: Use Your Own Domain with Automatic AWS ACM Public ACME."""
         errors: dict[str, str] = {}
         detail = ""
@@ -395,9 +378,7 @@ class OpenixConfigFlow(ConfigFlow, domain=DOMAIN):
             self._broker_host = host
             self._acme_directory = directory
 
-            port_err, port_detail = _host_error(host) or _validate_ports(
-                self._mqtt_port, self._auth_port
-            )
+            port_err, port_detail = _host_error(host) or _validate_ports(self._mqtt_port, self._auth_port)
             if port_err:
                 errors["base"] = port_err
                 detail = port_detail
@@ -441,9 +422,7 @@ class OpenixConfigFlow(ConfigFlow, domain=DOMAIN):
             description_placeholders={"error_detail": detail or "None"},
         )
 
-    async def async_step_manual(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_manual(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Step 2c: Use Your Own Domain with a manually provided Amazon Root CA 1 cert."""
         errors: dict[str, str] = {}
         detail = ""
@@ -456,9 +435,7 @@ class OpenixConfigFlow(ConfigFlow, domain=DOMAIN):
             self._auth_port = int(user_input.get(CONF_AUTH_PORT, DEFAULT_AUTH_PORT))
             self._broker_host = host
 
-            port_err, port_detail = _host_error(host) or _validate_ports(
-                self._mqtt_port, self._auth_port
-            )
+            port_err, port_detail = _host_error(host) or _validate_ports(self._mqtt_port, self._auth_port)
             if port_err:
                 errors["base"] = port_err
                 detail = port_detail
@@ -481,12 +458,8 @@ class OpenixConfigFlow(ConfigFlow, domain=DOMAIN):
             data_schema=vol.Schema(
                 {
                     vol.Required(CONF_BROKER_HOST, default=self._broker_host): str,
-                    vol.Required(CONF_MANUAL_CERT_PEM): TextSelector(
-                        TextSelectorConfig(multiline=True)
-                    ),
-                    vol.Required(CONF_MANUAL_KEY_PEM): TextSelector(
-                        TextSelectorConfig(multiline=True)
-                    ),
+                    vol.Required(CONF_MANUAL_CERT_PEM): TextSelector(TextSelectorConfig(multiline=True)),
+                    vol.Required(CONF_MANUAL_KEY_PEM): TextSelector(TextSelectorConfig(multiline=True)),
                     vol.Required(CONF_MQTT_PORT, default=self._mqtt_port): vol.All(
                         vol.Coerce(int), vol.Range(min=1, max=65535)
                     ),
@@ -499,9 +472,7 @@ class OpenixConfigFlow(ConfigFlow, domain=DOMAIN):
             description_placeholders={"error_detail": detail or "None"},
         )
 
-    async def async_step_dns_check(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_dns_check(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Step 3: Verify local router DNS points the broker hostname to Home Assistant.
 
         Avoids querying DNS on the initial render so hassio_dns does not cache a negative
@@ -509,9 +480,7 @@ class OpenixConfigFlow(ConfigFlow, domain=DOMAIN):
         """
         ha_ip = _ha_ip(self.hass)
         errors: dict[str, str] = {}
-        dns_status = (
-            "Add the record above in your router first, then tap Submit to verify it live."
-        )
+        dns_status = "Add the record above in your router first, then tap Submit to verify it live."
 
         if user_input is not None:
             skip_dns = bool(user_input.get("skip_dns_check", False))
@@ -572,9 +541,7 @@ class OpenixConfigFlow(ConfigFlow, domain=DOMAIN):
     #   reconfigure (mode + MQTT port) -> reconfigure_relay | reconfigure_aws_acme
     #                                     | reconfigure_manual -> abort "reconfigure_successful"
 
-    async def async_step_reconfigure(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Choose the certificate mode and the MQTT port the purifiers connect to."""
         entry = self._get_reconfigure_entry()
         current = {**entry.data, **entry.options}
@@ -622,9 +589,7 @@ class OpenixConfigFlow(ConfigFlow, domain=DOMAIN):
             description_placeholders={"error_detail": detail or "None"},
         )
 
-    async def _reconfigure_apply(
-        self, entry: ConfigEntry, title: str, data: dict[str, Any]
-    ) -> ConfigFlowResult:
+    async def _reconfigure_apply(self, entry: ConfigEntry, title: str, data: dict[str, Any]) -> ConfigFlowResult:
         """Save the new certificate settings (and a changed MQTT port) and end the flow.
 
         When the entry changed, its update listener reloads the whole integration (new hub,
@@ -653,9 +618,7 @@ class OpenixConfigFlow(ConfigFlow, domain=DOMAIN):
                 await hub.auth_server.async_reload_tls()
         return self.async_abort(reason="reconfigure_successful")
 
-    async def async_step_reconfigure_relay(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_reconfigure_relay(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Quick Setup through the certificate relay."""
         entry = self._get_reconfigure_entry()
         errors: dict[str, str] = {}
@@ -691,9 +654,7 @@ class OpenixConfigFlow(ConfigFlow, domain=DOMAIN):
             description_placeholders={"error_detail": detail or "None"},
         )
 
-    async def async_step_reconfigure_aws_acme(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_reconfigure_aws_acme(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Your own domain with automatic AWS ACM Public ACME."""
         entry = self._get_reconfigure_entry()
         errors: dict[str, str] = {}
@@ -705,9 +666,7 @@ class OpenixConfigFlow(ConfigFlow, domain=DOMAIN):
             eab_kid = str(user_input.get(CONF_ACME_EAB_KID, "")).strip() or None
             eab_hmac = str(user_input.get(CONF_ACME_EAB_HMAC, "")).strip() or None
             try:
-                title, data = await _switch_to_aws_acme(
-                    self.hass, entry, host, directory, eab_kid, eab_hmac
-                )
+                title, data = await _switch_to_aws_acme(self.hass, entry, host, directory, eab_kid, eab_hmac)
                 return await self._reconfigure_apply(entry, title, data)
             except CertProvisionError as err:
                 err_key, detail = _format_cert_error(err)
@@ -721,9 +680,7 @@ class OpenixConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id="reconfigure_aws_acme",
             data_schema=vol.Schema(
                 {
-                    vol.Required(
-                        CONF_BROKER_HOST, default=str(entry.data.get(CONF_BROKER_HOST, ""))
-                    ): str,
+                    vol.Required(CONF_BROKER_HOST, default=str(entry.data.get(CONF_BROKER_HOST, ""))): str,
                     vol.Required(
                         CONF_ACME_DIRECTORY,
                         default=str(entry.data.get(CONF_ACME_DIRECTORY, "")),
@@ -738,9 +695,7 @@ class OpenixConfigFlow(ConfigFlow, domain=DOMAIN):
             description_placeholders={"error_detail": detail or "None"},
         )
 
-    async def async_step_reconfigure_manual(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_reconfigure_manual(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Your own domain with a manually supplied Amazon Root CA 1 certificate."""
         entry = self._get_reconfigure_entry()
         errors: dict[str, str] = {}
@@ -765,15 +720,9 @@ class OpenixConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id="reconfigure_manual",
             data_schema=vol.Schema(
                 {
-                    vol.Required(
-                        CONF_BROKER_HOST, default=str(entry.data.get(CONF_BROKER_HOST, ""))
-                    ): str,
-                    vol.Required(CONF_MANUAL_CERT_PEM): TextSelector(
-                        TextSelectorConfig(multiline=True)
-                    ),
-                    vol.Required(CONF_MANUAL_KEY_PEM): TextSelector(
-                        TextSelectorConfig(multiline=True)
-                    ),
+                    vol.Required(CONF_BROKER_HOST, default=str(entry.data.get(CONF_BROKER_HOST, ""))): str,
+                    vol.Required(CONF_MANUAL_CERT_PEM): TextSelector(TextSelectorConfig(multiline=True)),
+                    vol.Required(CONF_MANUAL_KEY_PEM): TextSelector(TextSelectorConfig(multiline=True)),
                 }
             ),
             errors=errors,
@@ -805,9 +754,7 @@ class OpenixOptionsFlow(OptionsFlow):
     def _get_hub(self) -> OpenixHub | None:
         return _entry_hub(self.config_entry)
 
-    async def async_step_init(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Main Openix menu: pair a purifier (again), or pairing port and certificate status."""
         hub = self._get_hub()
         if hub is not None and hub.pair_again_ids():
@@ -863,9 +810,7 @@ class OpenixOptionsFlow(OptionsFlow):
         pair_url = f"{ha_base}{PAIR_PAGE_PATH}" + (f"#{key}" if key else "")
         return {"pair_url": pair_url, "mac_cmd": mac_cmd, "win_cmd": win_cmd}
 
-    async def async_step_pair_purifier(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_pair_purifier(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Open (or extend) the pairing window and show progress until a purifier pairs."""
         self._pair_again_id = None
         self._pair_again_choices = None
@@ -881,9 +826,7 @@ class OpenixOptionsFlow(OptionsFlow):
             )
         return self._waiting_done("name_purifier")
 
-    async def async_step_pair_again(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_pair_again(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Choose the purifier to pair again. Nothing to choose when there is only one.
 
         From the already-paired screen only the refused purifiers are offered, so the shortcut
@@ -920,9 +863,7 @@ class OpenixOptionsFlow(OptionsFlow):
             ),
         )
 
-    async def async_step_wait_pair_again(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_wait_pair_again(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Open a window for the chosen purifier only and wait until it uses its new certificate."""
         failed = await self._async_open_window("wait_pair_again")
         if failed is not None:
@@ -939,9 +880,7 @@ class OpenixOptionsFlow(OptionsFlow):
             )
         return self._waiting_done("pair_again_done")
 
-    async def async_step_pair_again_done(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_pair_again_done(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Paired again: it keeps its name and room, so there is nothing more to ask."""
         hub = self._get_hub()
         if hub is None or not self._device_id:
@@ -1023,13 +962,9 @@ class OpenixOptionsFlow(OptionsFlow):
         except (asyncio.CancelledError, Exception):  # noqa: BLE001
             self._device_id = None
         self._name_retry = False
-        return self.async_show_progress_done(
-            next_step_id=next_step_id if self._device_id else "pairing_timed_out"
-        )
+        return self.async_show_progress_done(next_step_id=next_step_id if self._device_id else "pairing_timed_out")
 
-    async def async_step_name_purifier(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_name_purifier(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Name the purifier that just paired and optionally put it in an area."""
         hub = self._get_hub()
         device_id = self._device_id
@@ -1089,9 +1024,7 @@ class OpenixOptionsFlow(OptionsFlow):
                 await asyncio.sleep(0.5)
         return False
 
-    async def async_step_pair_next(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_pair_next(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """After naming: pair another purifier or finish.
 
         Lists everything that joined in this window, so a purifier nobody asked for is noticed.
@@ -1107,9 +1040,7 @@ class OpenixOptionsFlow(OptionsFlow):
             },
         )
 
-    async def async_step_paired_purifier_asked(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_paired_purifier_asked(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """A purifier that is already paired asked for a certificate and was refused.
 
         Usually the user ran the helper for it. It is offline from then on and gives up asking
@@ -1124,8 +1055,7 @@ class OpenixOptionsFlow(OptionsFlow):
         self._pair_again_choices = [one for one in refused if one in re_pairable]
         placeholders = {
             "purifiers": ", ".join(
-                f"{self._purifier_label(device_id)} at {address}"
-                for device_id, address in refused.items()
+                f"{self._purifier_label(device_id)} at {address}" for device_id, address in refused.items()
             )
         }
         if not self._pair_again_choices:
@@ -1150,9 +1080,7 @@ class OpenixOptionsFlow(OptionsFlow):
         """
         return await self.async_step_paired_purifier_asked(user_input)
 
-    async def async_step_pairing_timed_out(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_pairing_timed_out(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """No purifier paired: the window closed, or a paired one asked for a certificate."""
         if self._pair_again_id is not None:
             return self.async_show_menu(
@@ -1168,18 +1096,14 @@ class OpenixOptionsFlow(OptionsFlow):
             menu_options=["pair_purifier", "pair_finish"],
         )
 
-    async def async_step_pair_finish(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_pair_finish(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Close the pairing window, unless another one took its place, and end the wizard."""
         hub = self._get_hub()
         if hub is not None and hub.is_open_window(self._window):
             await hub.async_stop_pairing()
         return self.async_abort(reason="pairing_complete")
 
-    async def async_step_hub_settings(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_hub_settings(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Set the pairing port, renew the certificate now, and see the certificate's health.
 
         The MQTT port is changed through Reconfigure; it is only read here so the pairing port

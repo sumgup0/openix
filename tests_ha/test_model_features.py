@@ -61,9 +61,7 @@ async def c710(
     await fake.close()
 
 
-async def test_a_c545_gets_the_gas_sensor_and_none_of_the_c710_entities(
-    hass: HomeAssistant, online
-) -> None:
+async def test_a_c545_gets_the_gas_sensor_and_none_of_the_c710_entities(hass: HomeAssistant, online) -> None:
     await online(A02="1", A03="01")
     assert _state(hass, "sensor", "air_quality_raw") == "20"
     for domain, key in C710_ONLY + REPORT_ONLY:
@@ -92,12 +90,8 @@ async def test_a_c710_gets_its_entities_from_the_model_name_before_it_reports_th
     assert device.name is not None and "C710_US" in device.name
 
 
-async def test_c710_readings_show_on_their_sensors_and_on_the_fan(
-    hass: HomeAssistant, c710, entities
-) -> None:
-    purifier: FakePurifier = await c710(
-        A02="1", A03="01", A08="1", A16="70", S04="12", S18="88", S07="04"
-    )
+async def test_c710_readings_show_on_their_sensors_and_on_the_fan(hass: HomeAssistant, c710, entities) -> None:
+    purifier: FakePurifier = await c710(A02="1", A03="01", A08="1", A16="70", S04="12", S18="88", S07="04")
 
     assert _state(hass, "sensor", "pm25") == "12"
     assert _state(hass, "sensor", "air_purification_index") == "88"
@@ -117,9 +111,7 @@ async def test_c710_readings_show_on_their_sensors_and_on_the_fan(
     assert _state(hass, "sensor", "air_purification_index") == "64"
 
 
-async def test_child_lock_switch_sends_one_command_each_way_and_follows_the_report(
-    hass: HomeAssistant, c710
-) -> None:
+async def test_child_lock_switch_sends_one_command_each_way_and_follows_the_report(hass: HomeAssistant, c710) -> None:
     purifier: FakePurifier = await c710(A02="1", A03="01", A08="0")
     lock_id = _entity_id(hass, "switch", "child_lock")
     assert _state(hass, "switch", "child_lock") == "off"
@@ -139,9 +131,7 @@ async def test_child_lock_switch_sends_one_command_each_way_and_follows_the_repo
     await wait_for(lambda: _state(hass, "switch", "child_lock") == "on")
 
 
-@pytest.mark.parametrize(
-    ("option", "code"), [("off", "0"), ("low", "30"), ("medium", "70"), ("high", "100")]
-)
+@pytest.mark.parametrize(("option", "code"), [("off", "0"), ("low", "30"), ("medium", "70"), ("high", "100")])
 async def test_display_brightness_select_sends_the_code_for_each_level(
     hass: HomeAssistant, c710, option: str, code: str
 ) -> None:
@@ -150,9 +140,7 @@ async def test_display_brightness_select_sends_the_code_for_each_level(
     select_id = _entity_id(hass, "select", "display_brightness")
     assert hass.states.get(select_id).attributes["options"] == ["off", "low", "medium", "high"]
 
-    await hass.services.async_call(
-        "select", "select_option", {"entity_id": select_id, "option": option}, blocking=True
-    )
+    await hass.services.async_call("select", "select_option", {"entity_id": select_id, "option": option}, blocking=True)
     await hass.async_block_till_done()
 
     assert purifier.received == [("A16", code)]
@@ -186,18 +174,22 @@ async def test_entities_appear_when_a_purifier_first_reports_an_attribute_its_mo
     await wait_for(lambda: _entity_id(hass, "sensor", "fan_rpm") is not None, message="fan rpm")
     await hass.async_block_till_done()
     assert _state(hass, "sensor", "fan_rpm") == "910"
-    before = len(er.async_entries_for_config_entry(registry, registry.async_get(
-        _entity_id(hass, "sensor", "fan_rpm")).config_entry_id))
+    before = len(
+        er.async_entries_for_config_entry(
+            registry, registry.async_get(_entity_id(hass, "sensor", "fan_rpm")).config_entry_id
+        )
+    )
     await purifier.send("A220", {"S15": "915", "S04": "11"})
     await wait_for(lambda: _state(hass, "sensor", "fan_rpm") == "915")
-    after = len(er.async_entries_for_config_entry(registry, registry.async_get(
-        _entity_id(hass, "sensor", "fan_rpm")).config_entry_id))
+    after = len(
+        er.async_entries_for_config_entry(
+            registry, registry.async_get(_entity_id(hass, "sensor", "fan_rpm")).config_entry_id
+        )
+    )
     assert after == before
 
 
-async def test_a_c710_keeps_its_model_and_entities_across_a_restart(
-    hass: HomeAssistant, config_entry, c710
-) -> None:
+async def test_a_c710_keeps_its_model_and_entities_across_a_restart(hass: HomeAssistant, config_entry, c710) -> None:
     purifier: FakePurifier = await c710(A02="1", A03="01", A08="1", A16="30", S04="12")
 
     assert await hass.config_entries.async_unload(config_entry.entry_id)

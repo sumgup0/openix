@@ -70,9 +70,7 @@ async def test_pairing_saves_the_certificate_at_once_even_if_the_purifier_stays_
     assert hass_storage[STATE_STORAGE_KEY]["version"] == 1  # an older release can still load it
 
 
-async def test_the_pin_survives_a_restart(
-    hass: HomeAssistant, hass_storage, config_entry, online
-) -> None:
+async def test_the_pin_survives_a_restart(hass: HomeAssistant, hass_storage, config_entry, online) -> None:
     await online(A02="1")
     before = _record(hass_storage)["cert"]
     assert await hass.config_entries.async_reload(config_entry.entry_id)
@@ -320,9 +318,7 @@ async def test_a_new_window_drops_the_warning_for_a_mac_that_never_became_a_puri
     await hub.async_stop_pairing()
 
 
-async def test_only_the_newest_sixteen_contested_macs_are_kept(
-    hass: HomeAssistant, hub: OpenixHub
-) -> None:
+async def test_only_the_newest_sixteen_contested_macs_are_kept(hass: HomeAssistant, hub: OpenixHub) -> None:
     await hub.async_start_pairing()
     macs = [f"{n:012X}" for n in range(17)]
     for mac in macs:

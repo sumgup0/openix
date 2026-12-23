@@ -126,9 +126,7 @@ def test_issue_certificate_full_flow_signs_the_leaf_for_our_key(pki: TestPKI) ->
     ],
     ids=["ES256", "ES384", "RS256"],
 )
-def test_every_supported_account_key_type_produces_signatures_the_server_accepts(
-    pki: TestPKI, make_key: Any
-) -> None:
+def test_every_supported_account_key_type_produces_signatures_the_server_accepts(pki: TestPKI, make_key: Any) -> None:
     fake = FakeAcmeServer(pki)
 
     async def go() -> str:
@@ -459,9 +457,7 @@ def test_connection_dropped_mid_post_is_reported_as_unreachable(pki: TestPKI) ->
     ("status", "code"),
     [("pending", "acme_domain_pending"), ("invalid", "acme_order_failed"), ("deactivated", "acme_order_failed")],
 )
-def test_orders_that_are_not_ready_are_reported_with_the_right_code(
-    pki: TestPKI, status: str, code: str
-) -> None:
+def test_orders_that_are_not_ready_are_reported_with_the_right_code(pki: TestPKI, status: str, code: str) -> None:
     fake = FakeAcmeServer(pki)
     fake.new_order_status = status
 
@@ -544,7 +540,9 @@ def test_valid_order_without_certificate_url_fails(pki: TestPKI) -> None:
 
 def _problem(status: int) -> Any:
     return lambda _r: web.Response(
-        status=status, text='{"type":"urn:ietf:params:acme:error:serverInternal"}', content_type="application/problem+json"
+        status=status,
+        text='{"type":"urn:ietf:params:acme:error:serverInternal"}',
+        content_type="application/problem+json",
     )
 
 
@@ -624,8 +622,10 @@ def test_base64url_helpers_roundtrip_with_and_without_padding() -> None:
 
 
 def test_relay_hostname_is_deterministic_and_normalised() -> None:
-    raw = ed25519.Ed25519PrivateKey.generate().public_key().public_bytes(
-        serialization.Encoding.Raw, serialization.PublicFormat.Raw
+    raw = (
+        ed25519.Ed25519PrivateKey.generate()
+        .public_key()
+        .public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
     )
     host = derive_relay_hostname(raw, ".Ox.Example.")
     assert host == derive_relay_hostname(raw, "ox.example")
@@ -744,7 +744,15 @@ def test_relay_hostname_of_any_length_must_be_a_prefix_of_our_key_digest(pki: Te
 
 @pytest.mark.parametrize(
     "hostname",
-    ["*.ox.test", "u-abc.ox.test/../x", "evil host.ox.test", "localhost", "u-abc..ox.test", "-u.ox.test", "a" * 64 + ".ox.test"],
+    [
+        "*.ox.test",
+        "u-abc.ox.test/../x",
+        "evil host.ox.test",
+        "localhost",
+        "u-abc..ox.test",
+        "-u.ox.test",
+        "a" * 64 + ".ox.test",
+    ],
 )
 def test_relay_hostname_without_base_domain_must_still_be_a_dns_name(pki: TestPKI, hostname: str) -> None:
     relay = FakeRelay(pki)
@@ -818,7 +826,11 @@ def test_relay_rate_limit_has_its_own_code(pki: TestPKI) -> None:
 
 @pytest.mark.parametrize(
     "override",
-    [ok_json({"error": "bad signature"}, status=403), ok_text("<html>boom</html>", status=502), ok_text("", status=500)],
+    [
+        ok_json({"error": "bad signature"}, status=403),
+        ok_text("<html>boom</html>", status=502),
+        ok_text("", status=500),
+    ],
     ids=["json-error", "html-error", "empty-error"],
 )
 def test_relay_issue_http_errors(pki: TestPKI, override: Any) -> None:
@@ -839,7 +851,10 @@ def test_relay_json_error_detail_reaches_the_user(pki: TestPKI) -> None:
 def test_relay_generic_upstream_failure_still_gives_the_user_a_reference(pki: TestPKI) -> None:
     relay = FakeRelay(pki)
     relay.issue_override = ok_json(
-        {"error": "Certificate issuance failed upstream; try again later (ref 0123456789abcdef)", "ref": "0123456789abcdef"},
+        {
+            "error": "Certificate issuance failed upstream; try again later (ref 0123456789abcdef)",
+            "ref": "0123456789abcdef",
+        },
         status=502,
     )
     with pytest.raises(CertProvisionError, match="try again later.*0123456789abcdef") as exc:

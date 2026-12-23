@@ -12,9 +12,7 @@ from openix_harness import FakePurifier, wait_for
 
 
 async def _call(hass: HomeAssistant, service: str, entity_id: str, **data) -> None:
-    await hass.services.async_call(
-        "fan", service, {"entity_id": entity_id, **data}, blocking=True
-    )
+    await hass.services.async_call("fan", service, {"entity_id": entity_id, **data}, blocking=True)
 
 
 async def test_set_percentage_from_off_publishes_one_final_state(
@@ -56,9 +54,7 @@ async def test_overlapping_set_percentage_calls_publish_once_and_last_request_wi
     assert seen[0].attributes["preset_mode"] is None
 
 
-async def test_auto_is_the_only_preset_and_sleep_is_not_one(
-    hass: HomeAssistant, online, entities
-) -> None:
+async def test_auto_is_the_only_preset_and_sleep_is_not_one(hass: HomeAssistant, online, entities) -> None:
     purifier: FakePurifier = await online(A02="1", A03="02", A04="03")
     fan_id = entities.id("fan", "fan")
     state = hass.states.get(fan_id)
@@ -127,9 +123,7 @@ async def test_command_while_disconnected_fails_at_once_and_so_does_one_in_fligh
     assert time.monotonic() - started < 2.0
 
     # And a new command while the purifier is away
-    await wait_for(
-        lambda: hass.states.get(entities.id("binary_sensor", "connected")).state == "off"
-    )
+    await wait_for(lambda: hass.states.get(entities.id("binary_sensor", "connected")).state == "off")
     started = time.monotonic()
     with pytest.raises(HomeAssistantError) as offline:
         await _call(hass, "turn_on", fan_id)
@@ -137,9 +131,7 @@ async def test_command_while_disconnected_fails_at_once_and_so_does_one_in_fligh
     assert time.monotonic() - started < 1.0
 
 
-async def test_turn_on_with_a_percentage_powers_on_and_sets_that_speed(
-    hass: HomeAssistant, online, entities
-) -> None:
+async def test_turn_on_with_a_percentage_powers_on_and_sets_that_speed(hass: HomeAssistant, online, entities) -> None:
     purifier: FakePurifier = await online(A02="0", A03="01")
     fan_id = entities.id("fan", "fan")
 
@@ -151,9 +143,7 @@ async def test_turn_on_with_a_percentage_powers_on_and_sets_that_speed(
     assert (fan.state, fan.attributes["percentage"], fan.attributes["preset_mode"]) == ("on", 50, None)
 
 
-async def test_turn_on_with_the_auto_preset_powers_on_into_auto(
-    hass: HomeAssistant, online, entities
-) -> None:
+async def test_turn_on_with_the_auto_preset_powers_on_into_auto(hass: HomeAssistant, online, entities) -> None:
     purifier: FakePurifier = await online(A02="0", A03="02", A04="02")
     fan_id = entities.id("fan", "fan")
 

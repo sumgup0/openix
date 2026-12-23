@@ -156,9 +156,7 @@ async def hub(hass: HomeAssistant, config_entry: MockConfigEntry) -> OpenixHub:
 
 
 @pytest.fixture
-async def purifier(
-    hub: OpenixHub, pki: Pki, ports: tuple[int, int]
-) -> AsyncIterator[FakePurifier]:
+async def purifier(hub: OpenixHub, pki: Pki, ports: tuple[int, int]) -> AsyncIterator[FakePurifier]:
     """A fake purifier, not yet connected."""
     fake = FakePurifier(pki, ports[0])
     yield fake
@@ -172,9 +170,7 @@ class Entities:
         self._hass = hass
 
     def id(self, domain: str, key: str, device_id: str = DEVICE_ID) -> str:
-        entity_id = er.async_get(self._hass).async_get_entity_id(
-            domain, DOMAIN, f"{device_id}_{key}"
-        )
+        entity_id = er.async_get(self._hass).async_get_entity_id(domain, DOMAIN, f"{device_id}_{key}")
         assert entity_id is not None, f"no {domain} entity for {key}"
         return entity_id
 
@@ -188,9 +184,7 @@ def entities(hass: HomeAssistant) -> Entities:
 
 
 @pytest.fixture
-def online(
-    hass: HomeAssistant, hub: OpenixHub, purifier: FakePurifier
-) -> Callable[..., Awaitable[FakePurifier]]:
+def online(hass: HomeAssistant, hub: OpenixHub, purifier: FakePurifier) -> Callable[..., Awaitable[FakePurifier]]:
     """Connect the fake purifier and let it report the given attributes (a full A210)."""
 
     async def _online(**attrs: str) -> FakePurifier:

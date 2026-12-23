@@ -21,11 +21,7 @@ from custom_components.openix.const import CERT_MODE_MANUAL, DOMAIN
 
 
 def _open_issues(hass: HomeAssistant) -> set[str]:
-    return {
-        issue_id
-        for (domain, issue_id) in ir.async_get(hass).issues
-        if domain == DOMAIN
-    }
+    return {issue_id for (domain, issue_id) in ir.async_get(hass).issues if domain == DOMAIN}
 
 
 def _status(mode: str = "relay", days: int | None = 30, valid: bool = True) -> CertStatus:
@@ -139,9 +135,7 @@ async def test_switching_certificate_mode_replaces_the_issue_that_no_longer_appl
     assert _open_issues(hass) == set()
 
 
-async def test_broker_issue_appears_only_after_two_minutes_down_and_clears_when_back(
-    hass: HomeAssistant, hub
-) -> None:
+async def test_broker_issue_appears_only_after_two_minutes_down_and_clears_when_back(hass: HomeAssistant, hub) -> None:
     hub._broker_down_since = time.monotonic() - 30
     hub.broker_error = "address already in use"
     hub._update_issues()
@@ -193,9 +187,7 @@ async def test_a_port_that_stays_taken_becomes_an_issue_and_everything_recovers_
     assert issues._FIRST_START_FAILURE_KEY not in hass.data
 
 
-async def test_removing_the_integration_removes_its_issues(
-    hass: HomeAssistant, hub, config_entry
-) -> None:
+async def test_removing_the_integration_removes_its_issues(hass: HomeAssistant, hub, config_entry) -> None:
     hub._broker_down_since = time.monotonic() - 500
     hub._update_issues()
     assert _open_issues(hass) == {issues.ISSUE_BROKER_NOT_RUNNING}

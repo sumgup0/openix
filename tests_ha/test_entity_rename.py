@@ -59,8 +59,7 @@ async def test_renamed_entity_moves_to_the_new_id_and_follows_reports_once(
     complaints = [
         record.getMessage()
         for record in caplog.records[logged_before:]
-        if record.levelno >= logging.WARNING
-        and any(text in record.getMessage() for text in ("openix", old_id, new_id))
+        if record.levelno >= logging.WARNING and any(text in record.getMessage() for text in ("openix", old_id, new_id))
     ]
     assert not complaints, complaints
 

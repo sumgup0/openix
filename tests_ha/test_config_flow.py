@@ -232,9 +232,7 @@ async def test_a_second_setup_is_refused_while_one_exists(hass: HomeAssistant) -
     assert result["reason"] == "single_instance_allowed"
 
 
-async def test_a_setup_window_that_is_already_open_is_not_started_twice(
-    hass: HomeAssistant, ports
-) -> None:
+async def test_a_setup_window_that_is_already_open_is_not_started_twice(hass: HomeAssistant, ports) -> None:
     first = await _start(hass)
     second = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
     assert second["type"] is FlowResultType.ABORT
@@ -353,13 +351,9 @@ async def test_an_unexpected_relay_crash_is_shown_and_a_retry_succeeds(
     await _created(hass, result, dns, authority.relay_host)
 
 
-async def test_identical_ports_are_refused_until_they_differ(
-    hass: HomeAssistant, ports, authority, dns
-) -> None:
+async def test_identical_ports_are_refused_until_they_differ(hass: HomeAssistant, ports, authority, dns) -> None:
     mqtt, _auth = ports
-    result = await _configure(
-        hass, await _relay_form(hass), _relay_input(ports, **{CONF_AUTH_PORT: mqtt})
-    )
+    result = await _configure(hass, await _relay_form(hass), _relay_input(ports, **{CONF_AUTH_PORT: mqtt}))
     assert result["errors"] == {"base": "ports_identical"}
     assert authority.relay_calls == []  # nothing was ordered with bad ports
     result = await _configure(hass, result, _relay_input(ports))
@@ -378,9 +372,7 @@ async def test_a_busy_mqtt_port_is_refused_with_a_suggestion_until_it_is_free(
     await _created(hass, result, dns, authority.relay_host)
 
 
-async def test_a_busy_pairing_port_is_refused_until_it_is_free(
-    hass: HomeAssistant, ports, authority, dns
-) -> None:
+async def test_a_busy_pairing_port_is_refused_until_it_is_free(hass: HomeAssistant, ports, authority, dns) -> None:
     with _listening_on(ports[1]):
         result = await _configure(hass, await _relay_form(hass), _relay_input(ports))
         assert result["errors"] == {"base": "auth_port_busy"}
@@ -396,9 +388,7 @@ async def test_an_invalid_hostname_is_refused_in_both_own_domain_modes(
     hass: HomeAssistant, ports, authority, dns, bad_host: str
 ) -> None:
     authority.accept_manual = True
-    result = await _configure(
-        hass, await _acme_form(hass), _acme_input(ports, **{CONF_BROKER_HOST: bad_host})
-    )
+    result = await _configure(hass, await _acme_form(hass), _acme_input(ports, **{CONF_BROKER_HOST: bad_host}))
     assert result["step_id"] == "aws_acme" and result["errors"] == {"base": "invalid_hostname"}
     assert authority.acme_calls == []
     result = await _configure(hass, result, _acme_input(ports))
@@ -423,15 +413,11 @@ async def test_acme_failure_is_shown_and_a_retry_with_new_credentials_succeeds(
     hass: HomeAssistant, ports, authority, dns
 ) -> None:
     authority.acme_error = CertProvisionError("EAB rejected", error_code="acme_auth_failed")
-    result = await _configure(
-        hass, await _acme_form(hass), _acme_input(ports, **{CONF_ACME_EAB_KID: "bad"})
-    )
+    result = await _configure(hass, await _acme_form(hass), _acme_input(ports, **{CONF_ACME_EAB_KID: "bad"}))
     assert result["errors"] == {"base": "acme_auth_failed"}
     assert result["description_placeholders"]["error_detail"] == "EAB rejected"
     authority.acme_error = None
-    result = await _configure(
-        hass, result, _acme_input(ports, **{CONF_ACME_EAB_KID: "good", CONF_ACME_EAB_HMAC: "h"})
-    )
+    result = await _configure(hass, result, _acme_input(ports, **{CONF_ACME_EAB_KID: "good", CONF_ACME_EAB_HMAC: "h"}))
     await _created(hass, result, dns, OWN_HOST)
     assert authority.acme_calls == [(OWN_HOST, ACME_DIRECTORY, "good", "h")]
 
@@ -450,9 +436,7 @@ async def test_an_unexpected_acme_crash_is_shown_and_a_retry_succeeds(
 async def test_acme_with_identical_ports_is_refused_until_they_differ(
     hass: HomeAssistant, ports, authority, dns
 ) -> None:
-    result = await _configure(
-        hass, await _acme_form(hass), _acme_input(ports, **{CONF_AUTH_PORT: ports[0]})
-    )
+    result = await _configure(hass, await _acme_form(hass), _acme_input(ports, **{CONF_AUTH_PORT: ports[0]}))
     assert result["errors"] == {"base": "ports_identical"}
     result = await _configure(hass, result, _acme_input(ports))
     await _created(hass, result, dns, OWN_HOST)
@@ -529,9 +513,7 @@ async def test_dns_mismatch_is_explained_each_time_until_the_record_resolves(
     await _unload(hass, entry)
 
 
-async def test_the_dns_check_can_be_skipped_for_split_dns(
-    hass: HomeAssistant, ports, authority, dns
-) -> None:
+async def test_the_dns_check_can_be_skipped_for_split_dns(hass: HomeAssistant, ports, authority, dns) -> None:
     result = await _configure(hass, await _relay_form(hass), _relay_input(ports))
     dns.answer([])
     result = await _configure(hass, result, {"skip_dns_check": True})
@@ -626,9 +608,7 @@ async def _reconfigure(hass: HomeAssistant, entry: MockConfigEntry, mode: str, p
     return await _configure(hass, result, {CONF_CERT_MODE: mode, CONF_MQTT_PORT: port})
 
 
-async def test_reconfigure_offers_the_current_mode_and_port(
-    hass: HomeAssistant, installation
-) -> None:
+async def test_reconfigure_offers_the_current_mode_and_port(hass: HomeAssistant, installation) -> None:
     entry, hub = installation
     result = await entry.start_reconfigure_flow(hass)
     defaults = {str(k): k.default() for k in result["data_schema"].schema}
@@ -853,9 +833,7 @@ async def test_reconfigure_refuses_a_busy_or_clashing_mqtt_port_until_it_is_fixe
     free.listen(1)
     try:
         result = await entry.start_reconfigure_flow(hass)
-        result = await _configure(
-            hass, result, {CONF_CERT_MODE: CERT_MODE_RELAY, CONF_MQTT_PORT: busy_port}
-        )
+        result = await _configure(hass, result, {CONF_CERT_MODE: CERT_MODE_RELAY, CONF_MQTT_PORT: busy_port})
         assert result["step_id"] == "reconfigure" and result["errors"] == {"base": "mqtt_port_busy"}
         assert busy_port == int(result["description_placeholders"]["error_detail"].split()[1])
     finally:
@@ -868,9 +846,7 @@ async def test_reconfigure_refuses_a_busy_or_clashing_mqtt_port_until_it_is_fixe
     )
     assert result["errors"] == {"base": "ports_identical"}
 
-    result = await _configure(
-        hass, result, {CONF_CERT_MODE: CERT_MODE_RELAY, CONF_MQTT_PORT: hub.mqtt_port}
-    )
+    result = await _configure(hass, result, {CONF_CERT_MODE: CERT_MODE_RELAY, CONF_MQTT_PORT: hub.mqtt_port})
     assert result["step_id"] == "reconfigure_relay"  # the port it already runs on is fine
     hass.config_entries.flow.async_abort(result["flow_id"])
 
@@ -962,9 +938,7 @@ async def test_reconfigure_manual_errors_are_shown_and_a_retry_succeeds(
     await _unload(hass, entry)
 
 
-async def test_reconfigure_works_while_the_integration_is_not_running(
-    hass: HomeAssistant, ports, authority
-) -> None:
+async def test_reconfigure_works_while_the_integration_is_not_running(hass: HomeAssistant, ports, authority) -> None:
     entry = MockConfigEntry(
         domain=DOMAIN,
         title="Openix (old)",

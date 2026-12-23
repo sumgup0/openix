@@ -112,9 +112,7 @@ async def test_new_purifier_moves_the_wizard_to_naming_then_pair_another_then_fi
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "name_purifier"
 
-    result = await options.async_configure(
-        flow_id, {"name": "Bedroom purifier", "area": area.id}
-    )
+    result = await options.async_configure(flow_id, {"name": "Bedroom purifier", "area": area.id})
     assert result["type"] is FlowResultType.MENU
     assert result["step_id"] == "pair_next"
     device = _devices(hass, config_entry)[NEW_ID]
@@ -401,9 +399,7 @@ async def test_pair_new_names_the_paired_purifier_that_asked_and_leads_to_re_pai
     assert result["type"] is FlowResultType.MENU
     assert result["step_id"] == "paired_purifier_asked"
     assert result["menu_options"] == ["pair_again", "pair_purifier", "pair_finish"]
-    assert result["description_placeholders"] == {
-        "purifiers": "Bedroom purifier (5566) at 127.0.0.1"
-    }
+    assert result["description_placeholders"] == {"purifiers": "Bedroom purifier (5566) at 127.0.0.1"}
 
     result = await _select(options, flow_id, "pair_again")
     assert result["progress_action"] == "wait_for_purifier_again"

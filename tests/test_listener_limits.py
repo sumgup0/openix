@@ -198,9 +198,7 @@ def test_other_hosts_still_get_in_until_the_overall_cap(
 
 
 @both
-def test_handshakes_that_fail_give_their_slots_back(
-    pki: Pki, listener: Listener, per_host: int, overall: int
-) -> None:
+def test_handshakes_that_fail_give_their_slots_back(pki: Pki, listener: Listener, per_host: int, overall: int) -> None:
     async def go() -> None:
         async with listener(pki) as net:
             for how in ("hang up", "garbage"):

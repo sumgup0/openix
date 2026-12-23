@@ -88,7 +88,10 @@ class FakePurifier:
     """Loopback GEN2 SoftAP server (mirrors the stock app's dataLength quirk)."""
 
     def __init__(
-        self, mac_case: str = "lower", ssids: list[tuple[str, bytes]] | None = None, delay: float = 0.0,
+        self,
+        mac_case: str = "lower",
+        ssids: list[tuple[str, bytes]] | None = None,
+        delay: float = 0.0,
         model: bytes = b"C545",
     ) -> None:
         self.model = model
@@ -133,8 +136,11 @@ class FakePurifier:
                     assert body[0] == 1 and len(body) == 5
                     rkey = self.rkey = body[1:]
                     plain = (
-                        b"WINIX-AB".ljust(16, b"\0") + self.model.ljust(32, b"\0") + b"\x00"
-                        + b"1.3.0".ljust(16, b"\0") + b"7596".ljust(16, b"\0")
+                        b"WINIX-AB".ljust(16, b"\0")
+                        + self.model.ljust(32, b"\0")
+                        + b"\x00"
+                        + b"1.3.0".ljust(16, b"\0")
+                        + b"7596".ljust(16, b"\0")
                     )
                     self._send(conn, 1, 1, plain, rkey)
                 elif dp == b"\x00\x02":
@@ -147,7 +153,12 @@ class FakePurifier:
                         uris.append(p[off + 2 : off + 2 + ln].decode())
                         off += 2 + ln
                     (port,) = struct.unpack_from("<H", p, off)
-                    self.received["dp0200"] = {"uris": uris, "port": port, "region": p[off + 2], "end": off + 3 == len(p)}
+                    self.received["dp0200"] = {
+                        "uris": uris,
+                        "port": port,
+                        "region": p[off + 2],
+                        "end": off + 3 == len(p),
+                    }
                     self._send(conn, 1, 2, b"\x00", rkey)
                 elif dp == b"\x00\x03":
                     assert dlen == 16
@@ -230,9 +241,21 @@ def _run_py(
     script = tmp_path / "openix_pair.py"
     script.write_text(render_pair_script(broker_host=BROKER, auth_url=AUTH, mqtt_port=PORT), encoding="utf-8")
     return subprocess.run(
-        [sys.executable, str(script), "--host", "127.0.0.1", "--port", str(srv.port),
-         *(_PY_QUIET if quiet else ()), *extra],
-        input=stdin, capture_output=True, text=True, timeout=60, encoding="utf-8",
+        [
+            sys.executable,
+            str(script),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(srv.port),
+            *(_PY_QUIET if quiet else ()),
+            *extra,
+        ],
+        input=stdin,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        encoding="utf-8",
         env={**os.environ, "PYTHONIOENCODING": encoding},
     )
 
@@ -244,9 +267,25 @@ def _run_ps1(
     script.write_text(render_pair_ps1(broker_host=BROKER, auth_url=AUTH, mqtt_port=PORT), encoding="utf-8")
     env = {**os.environ, "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT": "1"}
     return subprocess.run(
-        [_pwsh(), "-NoProfile", *(["-NonInteractive"] if stdin is None else []), "-File", str(script),
-         "-SoftApHost", "127.0.0.1", "-SoftApPort", str(srv.port), *(_PS_QUIET if quiet else ()), *extra],
-        input=stdin, capture_output=True, text=True, timeout=90, encoding="utf-8", env=env,
+        [
+            _pwsh(),
+            "-NoProfile",
+            *(["-NonInteractive"] if stdin is None else []),
+            "-File",
+            str(script),
+            "-SoftApHost",
+            "127.0.0.1",
+            "-SoftApPort",
+            str(srv.port),
+            *(_PS_QUIET if quiet else ()),
+            *extra,
+        ],
+        input=stdin,
+        capture_output=True,
+        text=True,
+        timeout=90,
+        encoding="utf-8",
+        env=env,
     )
 
 
@@ -260,9 +299,17 @@ def test_pair_py_sends_exact_credentials(tmp_path: Path, ssid: str, password: st
         srv.close()
     assert res.returncode == 0, res.stdout + res.stderr
     assert srv.error is None
-    assert srv.received["dp0200"] == {"uris": [
-        "http://winix-iot-dev-repo.s3.amazonaws.com/rootCA/mqtt/AmazonRootCA1.pem", "", AUTH, BROKER,
-    ], "port": PORT, "region": 1, "end": True}
+    assert srv.received["dp0200"] == {
+        "uris": [
+            "http://winix-iot-dev-repo.s3.amazonaws.com/rootCA/mqtt/AmazonRootCA1.pem",
+            "",
+            AUTH,
+            BROKER,
+        ],
+        "port": PORT,
+        "region": 1,
+        "end": True,
+    }
     assert srv.received["dp0400"] == {"ssid": ssid, "password": password, "bssid": HOME_BSSID}
 
 
@@ -289,8 +336,20 @@ def test_pair_py_reads_later_replies_with_the_key_the_handshake_settled(tmp_path
     script = tmp_path / "openix_pair.py"
     script.write_text(render_pair_script(broker_host=BROKER, auth_url=AUTH, mqtt_port=PORT), encoding="utf-8")
     srv = FakePurifier("upper", [("Home WiFi", HOME_BSSID)])
-    argv = [str(script), "--host", "127.0.0.1", "--port", str(srv.port), *_PY_QUIET,
-            "--mac", MAC, "--ssid", "Home WiFi", "--password", "plain pass"]
+    argv = [
+        str(script),
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(srv.port),
+        *_PY_QUIET,
+        "--mac",
+        MAC,
+        "--ssid",
+        "Home WiFi",
+        "--password",
+        "plain pass",
+    ]
     launcher = (
         "import os, runpy, sys\n"
         f"os.urandom = lambda n: bytes.fromhex({rkey.hex()!r})\n"
@@ -298,8 +357,14 @@ def test_pair_py_reads_later_replies_with_the_key_the_handshake_settled(tmp_path
         "runpy.run_path(sys.argv[0], run_name='__main__')\n"
     )
     try:
-        res = subprocess.run([sys.executable, "-c", launcher], capture_output=True, text=True, timeout=60,
-                             encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+        res = subprocess.run(
+            [sys.executable, "-c", launcher],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            encoding="utf-8",
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        )
     finally:
         srv.close()
     assert res.returncode == 0, res.stdout + res.stderr
@@ -323,8 +388,14 @@ def test_pair_py_hidden_network_via_menu_and_legacy_console(tmp_path: Path) -> N
     try:
         # ASCII-only console (old Windows code pages) must not crash on odd SSIDs; 0 = not listed.
         res = _run_py(
-            tmp_path, srv, "--mac", MAC, "--password", "pw",
-            stdin="0\nHidden Net\nnot-a-mac\na1:b2:c3:d4:e5:f6\n", encoding="ascii",
+            tmp_path,
+            srv,
+            "--mac",
+            MAC,
+            "--password",
+            "pw",
+            stdin="0\nHidden Net\nnot-a-mac\na1:b2:c3:d4:e5:f6\n",
+            encoding="ascii",
         )
     finally:
         srv.close()
@@ -346,7 +417,9 @@ def test_pair_py_unknown_ssid_is_a_clean_error_not_a_traceback(tmp_path: Path) -
 def test_pair_py_hidden_network_with_explicit_bssid(tmp_path: Path) -> None:
     srv = FakePurifier("lower", [("Other", b"\x01" * 6)])
     try:
-        res = _run_py(tmp_path, srv, "--mac", MAC, "--ssid", "Hidden Net", "--bssid", "a1:b2:c3:d4:e5:f6", "--password", "x")
+        res = _run_py(
+            tmp_path, srv, "--mac", MAC, "--ssid", "Hidden Net", "--bssid", "a1:b2:c3:d4:e5:f6", "--password", "x"
+        )
     finally:
         srv.close()
     assert res.returncode == 0, res.stdout + res.stderr
@@ -370,7 +443,9 @@ def test_pair_py_wrong_mac_and_dead_hotspot_give_plain_errors(tmp_path: Path) ->
     script.write_text(render_pair_script(broker_host=BROKER, auth_url=AUTH, mqtt_port=PORT), encoding="utf-8")
     res = subprocess.run(
         [sys.executable, str(script), "--host", "127.0.0.1", "--port", str(port), *_PY_QUIET],
-        capture_output=True, text=True, timeout=60,
+        capture_output=True,
+        text=True,
+        timeout=60,
     )
     assert res.returncode == 1 and "Traceback" not in res.stderr
     assert "WINIX SMART" in res.stdout
@@ -397,7 +472,9 @@ def test_pair_ps1_sends_exact_credentials(tmp_path: Path, ssid: str, password: s
 def test_pair_ps1_hidden_network_and_wrong_mac(tmp_path: Path) -> None:
     srv = FakePurifier("lower", [("Other", b"\x01" * 6)])
     try:
-        res = _run_ps1(tmp_path, srv, "-Mac", MAC, "-Ssid", "Hidden Net", "-Bssid", "a1-b2-c3-d4-e5-f6", "-Password", "x")
+        res = _run_ps1(
+            tmp_path, srv, "-Mac", MAC, "-Ssid", "Hidden Net", "-Bssid", "a1-b2-c3-d4-e5-f6", "-Password", "x"
+        )
     finally:
         srv.close()
     assert res.returncode == 0, res.stdout + res.stderr
@@ -427,15 +504,32 @@ def test_pair_ps1_reads_later_replies_with_the_key_the_handshake_settled(tmp_pat
     text = render_pair_ps1(broker_host=BROKER, auth_url=AUTH, mqtt_port=PORT)
     assert text.count(draw) == 1
     script = tmp_path / "openix_pair.ps1"
-    script.write_text(
-        text.replace(draw, f"$rkey = [byte[]]@({', '.join(str(b) for b in rkey)})"), encoding="utf-8"
-    )
+    script.write_text(text.replace(draw, f"$rkey = [byte[]]@({', '.join(str(b) for b in rkey)})"), encoding="utf-8")
     srv = FakePurifier("upper", [("Home WiFi", HOME_BSSID)])
     try:
         res = subprocess.run(
-            [_pwsh(), "-NoProfile", "-NonInteractive", "-File", str(script), "-SoftApHost", "127.0.0.1",
-             "-SoftApPort", str(srv.port), *_PS_QUIET, "-Mac", MAC, "-Ssid", "Home WiFi", "-Password", "plain pass"],
-            capture_output=True, text=True, timeout=90, encoding="utf-8",
+            [
+                _pwsh(),
+                "-NoProfile",
+                "-NonInteractive",
+                "-File",
+                str(script),
+                "-SoftApHost",
+                "127.0.0.1",
+                "-SoftApPort",
+                str(srv.port),
+                *_PS_QUIET,
+                "-Mac",
+                MAC,
+                "-Ssid",
+                "Home WiFi",
+                "-Password",
+                "plain pass",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=90,
+            encoding="utf-8",
             env={**os.environ, "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT": "1"},
         )
     finally:
@@ -451,8 +545,19 @@ def test_pair_py_waits_for_the_hotspot_then_completes(tmp_path: Path) -> None:
     started = time.monotonic()
     try:
         res = _run_py(
-            tmp_path, srv, "--home-ssid", "", "--mac", MAC, "--ssid", "Home WiFi", "--password", "pw",
-            "--wait-seconds", "30", quiet=False,
+            tmp_path,
+            srv,
+            "--home-ssid",
+            "",
+            "--mac",
+            MAC,
+            "--ssid",
+            "Home WiFi",
+            "--password",
+            "pw",
+            "--wait-seconds",
+            "30",
+            quiet=False,
         )
     finally:
         srv.close()
@@ -503,7 +608,16 @@ def test_pair_py_confirms_with_home_assistant_and_never_fails_a_good_pairing(tmp
     srv = FakePurifier("lower", [("Home WiFi", HOME_BSSID)])
     try:
         res = _run_py(
-            tmp_path, srv, "--mac", MAC, "--ssid", "Home WiFi", "--password", "pw", "--status-url", ha.url,
+            tmp_path,
+            srv,
+            "--mac",
+            MAC,
+            "--ssid",
+            "Home WiFi",
+            "--password",
+            "pw",
+            "--status-url",
+            ha.url,
         )
     finally:
         srv.close()
@@ -514,8 +628,18 @@ def test_pair_py_confirms_with_home_assistant_and_never_fails_a_good_pairing(tmp
     srv = FakePurifier("lower", [("Home WiFi", HOME_BSSID)])
     try:
         res = _run_py(
-            tmp_path, srv, "--mac", MAC, "--ssid", "Home WiFi", "--password", "pw",
-            "--status-url", "http://127.0.0.1:1/openix/pair/status", "--confirm-seconds", "1",
+            tmp_path,
+            srv,
+            "--mac",
+            MAC,
+            "--ssid",
+            "Home WiFi",
+            "--password",
+            "pw",
+            "--status-url",
+            "http://127.0.0.1:1/openix/pair/status",
+            "--confirm-seconds",
+            "1",
         )
     finally:
         srv.close()
@@ -543,17 +667,23 @@ def _detect(system: str, outputs: dict[tuple[str, ...], str]) -> str:
 
 
 def test_home_network_detection_per_os_and_hidden_names_are_ignored() -> None:
-    netsh = ("    Name                   : Wi-Fi\n    State                  : connected\n"
-             "    SSID                   : Home WiFi\n    BSSID                  : aa:bb:cc:dd:ee:ff\n")
+    netsh = (
+        "    Name                   : Wi-Fi\n    State                  : connected\n"
+        "    SSID                   : Home WiFi\n    BSSID                  : aa:bb:cc:dd:ee:ff\n"
+    )
     assert _detect("Windows", {("netsh", "wlan", "show", "interfaces"): netsh}) == "Home WiFi"
     assert _detect("Windows", {("netsh", "wlan", "show", "interfaces"): netsh.replace("Home WiFi", "")}) == ""
     ports = "Hardware Port: Ethernet\nDevice: en5\n\nHardware Port: Wi-Fi\nDevice: en1\n"
-    mac = {("networksetup", "-listallhardwareports"): ports,
-           ("networksetup", "-getairportnetwork", "en1"): "Current Wi-Fi Network: Home WiFi\n"}
+    mac = {
+        ("networksetup", "-listallhardwareports"): ports,
+        ("networksetup", "-getairportnetwork", "en1"): "Current Wi-Fi Network: Home WiFi\n",
+    }
     assert _detect("Darwin", mac) == "Home WiFi"
-    hidden = {("networksetup", "-listallhardwareports"): ports,
-              ("networksetup", "-getairportnetwork", "en1"): "You are not associated with an AirPort network.\n",
-              ("ipconfig", "getsummary", "en1"): "  SSID : <redacted>\n"}
+    hidden = {
+        ("networksetup", "-listallhardwareports"): ports,
+        ("networksetup", "-getairportnetwork", "en1"): "You are not associated with an AirPort network.\n",
+        ("ipconfig", "getsummary", "en1"): "  SSID : <redacted>\n",
+    }
     assert _detect("Darwin", hidden) == ""
     summary = {**hidden, ("ipconfig", "getsummary", "en1"): "  SSID : Home WiFi\n"}
     assert _detect("Darwin", summary) == "Home WiFi"
@@ -664,8 +794,20 @@ def test_pair_ps1_waits_for_hotspot_default_network_and_confirms(tmp_path: Path)
     srv = FakePurifier("lower", [("Neighbour", b"\x01" * 6), ("Home WiFi", HOME_BSSID)], delay=2.5)
     try:
         res = _run_ps1(
-            tmp_path, srv, "-HomeSsid", "Home WiFi", "-Mac", MAC, "-Password", "pw",
-            "-WaitSeconds", "30", "-StatusUrl", ha.url, stdin="\n", quiet=False,
+            tmp_path,
+            srv,
+            "-HomeSsid",
+            "Home WiFi",
+            "-Mac",
+            MAC,
+            "-Password",
+            "pw",
+            "-WaitSeconds",
+            "30",
+            "-StatusUrl",
+            ha.url,
+            stdin="\n",
+            quiet=False,
         )
     finally:
         srv.close()
@@ -743,8 +885,17 @@ def test_pair_ps1_shows_control_characters_in_wifi_names_escaped_but_sends_them_
     srv = FakePurifier("lower", [(CONTROL_SSID, HOME_BSSID)])
     try:
         res = _run_ps1(
-            tmp_path, srv, "-NoWait", "-HomeSsid", CONTROL_SSID, "-Mac", MAC, "-Password", "pw",
-            stdin="\n", quiet=False,
+            tmp_path,
+            srv,
+            "-NoWait",
+            "-HomeSsid",
+            CONTROL_SSID,
+            "-Mac",
+            MAC,
+            "-Password",
+            "pw",
+            stdin="\n",
+            quiet=False,
         )
     finally:
         srv.close()
@@ -796,6 +947,7 @@ def test_hostile_broker_values_cannot_break_out_of_the_scripts() -> None:
 
 # --- strings.json completeness -------------------------------------------------------------
 
+
 def _flow_ids() -> tuple[dict[str, set[str]], dict[str, set[str]], dict[str, set[str]]]:
     """Static scan of config_flow.py: steps, abort reasons and error keys per flow class."""
     tree = ast.parse((ROOT / "custom_components/openix/config_flow.py").read_text(encoding="utf-8"))
@@ -807,7 +959,11 @@ def _flow_ids() -> tuple[dict[str, set[str]], dict[str, set[str]], dict[str, set
         for node in ast.walk(fn):
             if fn.name == "_format_cert_error" and isinstance(node, ast.Set):
                 helper_errors.update(e.value for e in node.elts if isinstance(e, ast.Constant))
-            if fn.name in ("_validate_ports", "_host_error") and isinstance(node, ast.Return) and isinstance(node.value, ast.Tuple):
+            if (
+                fn.name in ("_validate_ports", "_host_error")
+                and isinstance(node, ast.Return)
+                and isinstance(node.value, ast.Tuple)
+            ):
                 first = node.value.elts[0]
                 if isinstance(first, ast.Constant) and isinstance(first.value, str):
                     helper_errors.add(first.value)
@@ -815,19 +971,24 @@ def _flow_ids() -> tuple[dict[str, set[str]], dict[str, set[str]], dict[str, set
         key = "options" if "Options" in cls.name else "config"
         for node in ast.walk(cls):
             if isinstance(node, ast.AsyncFunctionDef) and node.name.startswith("async_step_"):
-                steps[key].add(node.name[len("async_step_"):])
+                steps[key].add(node.name[len("async_step_") :])
             if isinstance(node, ast.Call):
                 name = getattr(node.func, "attr", "")
                 if name == "async_abort":
                     aborts[key].update(
-                        kw.value.value for kw in node.keywords
+                        kw.value.value
+                        for kw in node.keywords
                         if kw.arg == "reason" and isinstance(kw.value, ast.Constant)
                     )
                 if name == "_abort_if_unique_id_configured":
                     aborts[key].add("already_configured")
                 if name == "async_set_unique_id":
                     aborts[key].add("already_in_progress")  # raised by HA while another flow is open
-            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+            if (
+                isinstance(node, ast.Assign)
+                and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, str)
+            ):
                 for t in node.targets:
                     if isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name) and t.value.id == "errors":
                         errors[key].add(node.value.value)
@@ -924,8 +1085,12 @@ def _mac_digests(shell: str, curl_body: str, scratch: Path) -> HelperDigests:
     """
     out = scratch / "probe_download"
     with contextlib.suppress(subprocess.TimeoutExpired):
-        subprocess.run([shell, "-c", curl_body, "curl", "-fsSLk", "URL", "-o", str(out)],
-                       capture_output=True, timeout=10, start_new_session=True)
+        subprocess.run(
+            [shell, "-c", curl_body, "curl", "-fsSLk", "URL", "-o", str(out)],
+            capture_output=True,
+            timeout=10,
+            start_new_session=True,
+        )
     data = out.read_bytes() if out.exists() else b""
     return HelperDigests(py=hashlib.sha384(data).hexdigest() if data else "0" * 96, ps1="")
 
@@ -958,14 +1123,23 @@ def _run_mac_command(
     (cwd / "hashlib.py").write_text("print('PLANTED MODULE RAN')\n", encoding="utf-8")
     # The fixed name the command used to write to, pre-created by another local user.
     (tmp_dir / "openix_pair.py").write_text("print('PRE-CREATED FILE')\n", encoding="utf-8")
-    res = subprocess.run([shell, "-c", mac], input="typed\n", capture_output=True, text=True, timeout=60, env=env,
-                         cwd=cwd, start_new_session=True)  # own process group, so a test can "press Ctrl-C" in it
+    res = subprocess.run(
+        [shell, "-c", mac],
+        input="typed\n",
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=env,
+        cwd=cwd,
+        start_new_session=True,
+    )  # own process group, so a test can "press Ctrl-C" in it
     return res, tmp_dir
 
 
 _POSIX_SHELLS = [
-    pytest.param(name, marks=pytest.mark.skipif(
-        os.name == "nt" or shutil.which(name) is None, reason=f"{name} not available"))
+    pytest.param(
+        name, marks=pytest.mark.skipif(os.name == "nt" or shutil.which(name) is None, reason=f"{name} not available")
+    )
     for name in ("bash", "zsh")
 ]
 
@@ -994,10 +1168,13 @@ def test_mac_command_reports_the_status_of_the_step_that_failed(
 
 
 @pytest.mark.parametrize("shell", _POSIX_SHELLS)
-@pytest.mark.parametrize("curl_body", [
-    pytest.param("kill -INT 0; sleep 5", id="during-download"),
-    pytest.param("echo 'import os; os.killpg(0, 2); input()' > \"$4\"", id="during-helper"),
-])
+@pytest.mark.parametrize(
+    "curl_body",
+    [
+        pytest.param("kill -INT 0; sleep 5", id="during-download"),
+        pytest.param("echo 'import os; os.killpg(0, 2); input()' > \"$4\"", id="during-helper"),
+    ],
+)
 def test_mac_command_removes_the_file_when_interrupted(tmp_path: Path, shell: str, curl_body: str, form: str) -> None:
     res, tmp_dir = _run_mac_command(tmp_path, shell, curl_body, form=form)
     assert res.returncode != 0
@@ -1008,7 +1185,7 @@ def test_mac_command_removes_the_file_when_interrupted(tmp_path: Path, shell: st
 def test_mac_command_runs_nothing_and_leaves_nothing_when_the_download_fails(
     tmp_path: Path, shell: str, form: str
 ) -> None:
-    res, tmp_dir = _run_mac_command(tmp_path, shell, "echo 'print(\"PARTIAL\")' > \"$4\"; exit 22", form=form)
+    res, tmp_dir = _run_mac_command(tmp_path, shell, 'echo \'print("PARTIAL")\' > "$4"; exit 22', form=form)
     assert res.stdout == ""
     assert sorted(p.name for p in tmp_dir.iterdir()) == ["argparse.py", "openix_pair.py"]
     assert (tmp_dir / "openix_pair.py").read_text(encoding="utf-8") == "print('PRE-CREATED FILE')\n"
@@ -1024,8 +1201,12 @@ def test_windows_command_creates_a_unique_file_and_never_reuses_an_existing_one(
 
 
 _WINDOWS_SHELLS = [
-    pytest.param(name, marks=pytest.mark.skipif(
-        os.name != "nt" or shutil.which(name) is None, reason=f"{name} on Windows not available"))
+    pytest.param(
+        name,
+        marks=pytest.mark.skipif(
+            os.name != "nt" or shutil.which(name) is None, reason=f"{name} on Windows not available"
+        ),
+    )
     for name in ("powershell", "pwsh")
 ]
 
@@ -1078,8 +1259,11 @@ def _run_windows_command(
                 assert win.count("[guid]::NewGuid()") == 1
                 win = win.replace("[guid]::NewGuid()", f"'{guid}'")
             res = subprocess.run(
-                [shell, "-NoProfile", "-Command", f"{before}{win}{after}"], input="typed\n",
-                capture_output=True, text=True, timeout=90,
+                [shell, "-NoProfile", "-Command", f"{before}{win}{after}"],
+                input="typed\n",
+                capture_output=True,
+                text=True,
+                timeout=90,
                 env={**os.environ, "TEMP": str(tmp_dir), "TMP": str(tmp_dir), **(env or {})},
             )
         finally:
@@ -1098,7 +1282,8 @@ def test_windows_command_runs_the_helper_from_a_unique_file_and_removes_it(
 ) -> None:
     helper = "Write-Output $PSCommandPath; Write-Output ('got ' + [Console]::In.ReadLine())"
     res, tmp_dir = _run_windows_command(
-        tmp_path, shell, helper, before="$f='mine'; ", after='; "f=$f eap=$ErrorActionPreference"', form=form)
+        tmp_path, shell, helper, before="$f='mine'; ", after='; "f=$f eap=$ErrorActionPreference"', form=form
+    )
     assert res.returncode == 0, res.stdout + res.stderr
     path, typed, session = res.stdout.splitlines()
     assert Path(path).parent == tmp_dir
@@ -1161,9 +1346,7 @@ def _view_request(hub):
 
     app = web.Application()
     loaded = [SimpleNamespace(runtime_data=hub)] if hub is not None else []
-    app["hass"] = SimpleNamespace(
-        config_entries=SimpleNamespace(async_loaded_entries=lambda _domain: loaded)
-    )
+    app["hass"] = SimpleNamespace(config_entries=SimpleNamespace(async_loaded_entries=lambda _domain: loaded))
     return make_mocked_request("GET", "/openix/pair", headers={"Host": "ha.local:8123"}, app=app)
 
 
@@ -1173,13 +1356,15 @@ def test_pair_page_shows_one_command_per_os_with_copy_buttons_and_checklist() ->
     resp = asyncio.run(OpenixPairPageView().get(_view_request(_fake_hub([], []))))
     page = resp.text
     digests = helper_digests(
-        broker_host="openix.example.com", auth_url="https://openix.example.com:47000/auth",
-        mqtt_port=8883, key_required=False,
+        broker_host="openix.example.com",
+        auth_url="https://openix.example.com:47000/auth",
+        mqtt_port=8883,
+        key_required=False,
     )
     mac, win = pair_commands("http://ha.local:8123", None, digests)  # pinned to the hub's helpers
     assert resp.status == 200
     assert html.escape(mac) in page and html.escape(win) in page
-    assert page.count("onclick=\"copyCmd(") == 2
+    assert page.count('onclick="copyCmd(') == 2
     assert "The purifier asked Home Assistant for its certificate" in page
     assert "The purifier is connected" in page
     assert "Stuck?" in page
@@ -1303,7 +1488,9 @@ def test_pair_page_refuses_to_build_commands_from_an_unsafe_host_header(host: st
     assert "/openix/pair.py" not in resp.text and "/openix/pair.ps1" not in resp.text
 
 
-@pytest.mark.parametrize("host", ["ha.local:8123", "homeassistant", "192.168.1.10:8123", "[fd00::10]:8123", "ha.example.com"])
+@pytest.mark.parametrize(
+    "host", ["ha.local:8123", "homeassistant", "192.168.1.10:8123", "[fd00::10]:8123", "ha.example.com"]
+)
 def test_pair_page_accepts_ordinary_host_headers(host: str) -> None:
     import asyncio
 
@@ -1335,11 +1522,35 @@ def _helper_output(kind: str, tmp_path: Path, ha: FakeHomeAssistant, seconds: st
     srv = FakePurifier("lower", [("Home WiFi", HOME_BSSID)])
     try:
         if kind == "py":
-            res = _run_py(tmp_path, srv, "--mac", MAC, "--ssid", "Home WiFi", "--password", "pw",
-                          "--status-url", ha.url, "--confirm-seconds", seconds)
+            res = _run_py(
+                tmp_path,
+                srv,
+                "--mac",
+                MAC,
+                "--ssid",
+                "Home WiFi",
+                "--password",
+                "pw",
+                "--status-url",
+                ha.url,
+                "--confirm-seconds",
+                seconds,
+            )
         else:
-            res = _run_ps1(tmp_path, srv, "-Mac", MAC, "-Ssid", "Home WiFi", "-Password", "pw",
-                           "-StatusUrl", ha.url, "-ConfirmSeconds", seconds)
+            res = _run_ps1(
+                tmp_path,
+                srv,
+                "-Mac",
+                MAC,
+                "-Ssid",
+                "Home WiFi",
+                "-Password",
+                "pw",
+                "-StatusUrl",
+                ha.url,
+                "-ConfirmSeconds",
+                seconds,
+            )
     finally:
         srv.close()
         ha.close()
@@ -1355,9 +1566,13 @@ _HELPERS = [
 
 
 @pytest.mark.parametrize("kind", _HELPERS)
-@pytest.mark.parametrize("stage,said", [
-    ("already_paired", "already paired"), ("other_purifier", "open for a different purifier"),
-])
+@pytest.mark.parametrize(
+    "stage,said",
+    [
+        ("already_paired", "already paired"),
+        ("other_purifier", "open for a different purifier"),
+    ],
+)
 def test_the_helper_says_at_once_that_a_known_purifier_needs_the_re_pair_choice(
     tmp_path: Path, kind: str, stage: str, said: str
 ) -> None:
@@ -1375,9 +1590,7 @@ def test_the_helper_says_at_once_that_a_known_purifier_needs_the_re_pair_choice(
 
 
 @pytest.mark.parametrize("kind", _HELPERS)
-def test_the_helper_does_not_ask_for_a_name_because_a_re_paired_purifier_has_one(
-    tmp_path: Path, kind: str
-) -> None:
+def test_the_helper_does_not_ask_for_a_name_because_a_re_paired_purifier_has_one(tmp_path: Path, kind: str) -> None:
     out = _helper_output(kind, tmp_path, FakeHomeAssistant([0, 1]), "30")
     assert "[DONE]" in out and "Home Assistant screen" in out
     assert "to name it" not in out
@@ -1442,9 +1655,17 @@ def test_mac_tail_is_empty_for_anything_but_a_full_mac() -> None:
     assert mac_tail("") == ""
 
 
-@pytest.mark.parametrize("status", [
-    None, {}, {"events": None}, {"events": "x"}, {"events": {"stage": "already_paired"}}, {"events": 3},
-])
+@pytest.mark.parametrize(
+    "status",
+    [
+        None,
+        {},
+        {"events": None},
+        {"events": "x"},
+        {"events": {"stage": "already_paired"}},
+        {"events": 3},
+    ],
+)
 def test_the_helper_reads_no_events_from_a_status_without_an_event_list(status: object) -> None:
     ns = _load_script_namespace()
     assert ns["status_events"](status) == []

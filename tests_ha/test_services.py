@@ -21,9 +21,7 @@ ACTIONS = {
 }
 
 
-async def _call(
-    hass: HomeAssistant, action: str, data: dict | None = None, context: Context | None = None
-) -> None:
+async def _call(hass: HomeAssistant, action: str, data: dict | None = None, context: Context | None = None) -> None:
     await hass.services.async_call(DOMAIN, action, data or {}, blocking=True, context=context)
 
 
@@ -50,9 +48,7 @@ async def test_actions_stay_registered_but_stop_working_when_the_entry_unloads(
     assert err.value.translation_key == "entry_not_loaded"
 
 
-async def test_a_non_admin_user_cannot_run_any_action(
-    hass: HomeAssistant, hub, hass_read_only_user
-) -> None:
+async def test_a_non_admin_user_cannot_run_any_action(hass: HomeAssistant, hub, hass_read_only_user) -> None:
     # The pairing window hands device certificates to any LAN host, renewals spend ACME and
     # relay rate limits, and send_attribute writes raw settings: none of it is for non-admins.
     context = Context(user_id=hass_read_only_user.id)
@@ -62,9 +58,7 @@ async def test_a_non_admin_user_cannot_run_any_action(
     assert not hub.pairing_active
 
 
-async def test_an_admin_user_can_open_and_close_the_pairing_window(
-    hass: HomeAssistant, hub, hass_admin_user
-) -> None:
+async def test_an_admin_user_can_open_and_close_the_pairing_window(hass: HomeAssistant, hub, hass_admin_user) -> None:
     context = Context(user_id=hass_admin_user.id)
     await _call(hass, "start_pairing", {"duration": 60}, context=context)
     assert hub.pairing_active
@@ -113,9 +107,7 @@ async def test_certificate_renewal_failure_is_translated_and_success_clears_the_
     assert hub.last_renewal_error is None
 
 
-async def test_send_attribute_reaches_the_purifier(
-    hass: HomeAssistant, online, entities, hub
-) -> None:
+async def test_send_attribute_reaches_the_purifier(hass: HomeAssistant, online, entities, hub) -> None:
     purifier: FakePurifier = await online(A02="0", A03="01")
     await _call(
         hass,
@@ -150,9 +142,7 @@ async def test_send_attribute_without_confirmation_is_an_error_not_a_silent_succ
     assert err.value.translation_key == "command_not_confirmed"
 
 
-async def test_send_attribute_to_an_offline_purifier_says_it_is_offline(
-    hass: HomeAssistant, online, entities
-) -> None:
+async def test_send_attribute_to_an_offline_purifier_says_it_is_offline(hass: HomeAssistant, online, entities) -> None:
     purifier: FakePurifier = await online(A02="0", A03="01")
     connected_id = entities.id("binary_sensor", "connected")
     await purifier.drop()
@@ -166,9 +156,7 @@ async def test_send_attribute_to_an_offline_purifier_says_it_is_offline(
     assert err.value.translation_key == "device_offline"
 
 
-async def test_send_attribute_rejects_bad_input_with_translated_errors(
-    hass: HomeAssistant, online, entities
-) -> None:
+async def test_send_attribute_rejects_bad_input_with_translated_errors(hass: HomeAssistant, online, entities) -> None:
     await online(A02="0", A03="01")
     fan_id = entities.id("fan", "fan")
     with pytest.raises(ServiceValidationError) as blank:

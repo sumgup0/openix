@@ -353,12 +353,8 @@ class OpenixHub:
 
         # atomic_writes: fsync before the rename, so a power cut cannot lose a new broker key
         # whose certificate the purifiers already trust (helpers/storage.py, util/file.py)
-        self.cert_store = OpenixCertStore(
-            Store(hass, STORAGE_VERSION, STORAGE_KEY, private=True, atomic_writes=True)
-        )
-        self._state_store: Store[dict[str, Any]] = Store(
-            hass, STATE_STORAGE_VERSION, STATE_STORAGE_KEY
-        )
+        self.cert_store = OpenixCertStore(Store(hass, STORAGE_VERSION, STORAGE_KEY, private=True, atomic_writes=True))
+        self._state_store: Store[dict[str, Any]] = Store(hass, STATE_STORAGE_VERSION, STATE_STORAGE_KEY)
         self.mqtt_server = OpenixMqttServer(
             self.cert_store,
             bind_host=mqtt_host,
@@ -465,11 +461,7 @@ class OpenixHub:
         open): it has to be paired again. A window for pairing a known purifier again adds none:
         its certificate must not be usable to create a second purifier with the same MAC.
         """
-        return (
-            self.pairing_active
-            and self._pair_again_id is None
-            and self._ledger.was_issued(_normalize_mac(mac))
-        )
+        return self.pairing_active and self._pair_again_id is None and self._ledger.was_issued(_normalize_mac(mac))
 
     def seed_device(
         self,
@@ -556,11 +548,7 @@ class OpenixHub:
             except asyncio.CancelledError:
                 raise
             except Exception as err:  # noqa: BLE001
-                delay_s = float(
-                    CERT_RETRY_INTERVAL_S
-                    if self.mqtt_server.is_running
-                    else BROKER_RESTART_RETRY_S
-                )
+                delay_s = float(CERT_RETRY_INTERVAL_S if self.mqtt_server.is_running else BROKER_RESTART_RETRY_S)
                 self._note_loop_failure(err, delay_s)
 
     def _note_loop_failure(self, err: Exception, retry_s: float) -> None:
@@ -622,11 +610,7 @@ class OpenixHub:
             if not isinstance(dev_id, str) or not isinstance(entry, dict):
                 continue
             raw_state = entry.get("state")
-            restored = (
-                PurifierState.from_dict(raw_state)
-                if isinstance(raw_state, dict)
-                else None
-            )
+            restored = PurifierState.from_dict(raw_state) if isinstance(raw_state, dict) else None
             raw_model = entry.get("model_id")
             self.mqtt_server.seed_device(
                 dev_id,
@@ -726,13 +710,9 @@ class OpenixHub:
     # Pairing window lifecycle & live guided status
     # ------------------------------------------------------------------
 
-    def _record_pairing_event(
-        self, level: str, message: str, meta: dict[str, Any] | None = None
-    ) -> None:
+    def _record_pairing_event(self, level: str, message: str, meta: dict[str, Any] | None = None) -> None:
         stamp = datetime.now(UTC).strftime("%H:%M:%S")
-        self._pairing_events.append(
-            {"time": stamp, "level": level, "message": message, "meta": meta or {}}
-        )
+        self._pairing_events.append({"time": stamp, "level": level, "message": message, "meta": meta or {}})
         async_dispatcher_send(self.hass, SIGNAL_PAIRING_UPDATE)
 
     async def _async_on_certificate_issued(self, mac: str, peer_ip: str, cert_pem: str) -> None:
@@ -778,9 +758,7 @@ class OpenixHub:
                 return None
             self.refused_known[known] = peer_ip
             self._pairing_changed.set()
-            return Refusal(
-                "already_paired", "it is already paired; to pair it again, use Re-pair a Purifier"
-            )
+            return Refusal("already_paired", "it is already paired; to pair it again, use Re-pair a Purifier")
         if known is not None and known == self._pair_again_id:
             return None
         # Only a purifier Openix knows is told by MAC: a made-up one could carry the tail of the
@@ -796,9 +774,7 @@ class OpenixHub:
 
         One paired twice with an older version has two ids here; it uses only the later one.
         """
-        ids = [
-            dev.device_id for dev in self.devices.values() if _normalize_mac(dev.mac_hint) == mac
-        ]
+        ids = [dev.device_id for dev in self.devices.values() if _normalize_mac(dev.mac_hint) == mac]
         return max(
             reversed(ids),  # the later one, if nothing else tells them apart
             key=lambda one: (self.devices[one].connected, self._ledger.pin(one) is not None),
@@ -849,25 +825,17 @@ class OpenixHub:
         Starts and stops run one after the other (`_pairing_lock`).
         """
         async with self._pairing_lock:
-            return await self._async_start_pairing_locked(
-                timeout_s, pair_again_id=pair_again_id, with_key=with_key
-            )
+            return await self._async_start_pairing_locked(timeout_s, pair_again_id=pair_again_id, with_key=with_key)
 
-    async def _async_start_pairing_locked(
-        self, timeout_s: int, *, pair_again_id: str | None, with_key: bool
-    ) -> object:
+    async def _async_start_pairing_locked(self, timeout_s: int, *, pair_again_id: str | None, with_key: bool) -> object:
         """`async_start_pairing` for a caller that holds `_pairing_lock`."""
         chosen = self.devices.get(pair_again_id) if pair_again_id is not None else None
         if chosen is not None:
             pair_again_id = self._id_in_use(_normalize_mac(chosen.mac_hint))
         if pair_again_id is not None and pair_again_id not in self.pair_again_ids():
-            raise HomeAssistantError(
-                translation_domain=DOMAIN, translation_key="cannot_pair_again"
-            )
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="cannot_pair_again")
         needs_key = with_key and self.window_key_fits
-        if self.pairing_active and (
-            pair_again_id or self._pair_again_id or (needs_key and self.window_key is None)
-        ):
+        if self.pairing_active and (pair_again_id or self._pair_again_id or (needs_key and self.window_key is None)):
             await self._async_stop_pairing_locked()
         self._pair_again_id = pair_again_id
         if not self.pairing_active:
@@ -895,9 +863,7 @@ class OpenixHub:
         async def _auto_close() -> None:
             try:
                 await asyncio.sleep(float(timeout_s))
-                self._record_pairing_event(
-                    "info", "Pairing window expired automatically."
-                )
+                self._record_pairing_event("info", "Pairing window expired automatically.")
                 self._pairing_closed_at = time.monotonic()
                 await self.auth_server.async_stop()
                 self._pairing_changed.set()
@@ -963,11 +929,7 @@ class OpenixHub:
 
     def get_pairing_snapshot(self) -> dict[str, Any]:
         """Return a non-secret live status snapshot for the HA wizard and /openix/pair."""
-        remaining = (
-            max(0, int(self._pairing_deadline - time.monotonic()))
-            if self.pairing_active
-            else 0
-        )
+        remaining = max(0, int(self._pairing_deadline - time.monotonic())) if self.pairing_active else 0
         return {
             "active": self.pairing_active,
             "remaining_s": remaining,
@@ -976,9 +938,7 @@ class OpenixHub:
             "auth_url": self.auth_url,
             "window_key_required": self.window_key is not None,
             "newly_paired": list(self._newly_paired_ids),
-            "connected_devices": [
-                d.mac_hint or d.device_id for d in self.devices.values() if d.connected
-            ],
+            "connected_devices": [d.mac_hint or d.device_id for d in self.devices.values() if d.connected],
             "events": list(self._pairing_events),
         }
 
@@ -1084,9 +1044,7 @@ class OpenixHub:
                 self._saved_sigs[dev.device_id] = sig
                 if dev.state.has_status or dev.state.wifi_version or dev.state.mcu_version:
                     # Debounced by HA's Store, which also flushes on shutdown
-                    self._state_store.async_delay_save(
-                        self._state_payload, STATE_SAVE_DELAY_S
-                    )
+                    self._state_store.async_delay_save(self._state_payload, STATE_SAVE_DELAY_S)
             self._arm_grace_timer(dev)
             self._sync_sw_version(dev)
         async_dispatcher_send(self.hass, f"{SIGNAL_DEVICE_UPDATE}_{dev.device_id}")
@@ -1121,28 +1079,17 @@ class OpenixHub:
         if entry is not None and entry.sw_version != sw_version:
             dr.async_get(self.hass).async_update_device(entry.id, sw_version=sw_version)
 
-    def _on_power_outage_boot(
-        self, dev: OpenixDevice, snapshot: PowerOutageSnapshot
-    ) -> None:
-        task = asyncio.create_task(
-            self._async_restore_power_outage(dev.device_id, snapshot)
-        )
+    def _on_power_outage_boot(self, dev: OpenixDevice, snapshot: PowerOutageSnapshot) -> None:
+        task = asyncio.create_task(self._async_restore_power_outage(dev.device_id, snapshot))
         self._recovery_tasks.add(task)
         task.add_done_callback(self._recovery_tasks.discard)
 
-    async def _async_restore_power_outage(
-        self, device_id: str, snapshot: PowerOutageSnapshot
-    ) -> None:
+    async def _async_restore_power_outage(self, device_id: str, snapshot: PowerOutageSnapshot) -> None:
         """Resume a purifier's pre-outage operating state after a cold boot."""
         try:
             await asyncio.sleep(1.2)
             dev = self.devices.get(device_id)
-            if (
-                dev is None
-                or not dev.connected
-                or not dev.restore_after_power_loss
-                or dev.state.power
-            ):
+            if dev is None or not dev.connected or not dev.restore_after_power_loss or dev.state.power:
                 return
 
             _LOGGER.info(
@@ -1162,9 +1109,7 @@ class OpenixHub:
                 err,
             )
 
-    async def async_set_restore_after_power_loss(
-        self, device_id: str, enabled: bool
-    ) -> None:
+    async def async_set_restore_after_power_loss(self, device_id: str, enabled: bool) -> None:
         """Toggle automatic post-outage power restoration for one purifier."""
         dev = self.devices.get(device_id)
         if dev is None:
@@ -1267,6 +1212,4 @@ class OpenixHub:
         await self._async_run(self.mqtt_server.async_set_child_lock(device_id, locked))
 
     async def async_set_display_brightness(self, device_id: str, level: str) -> None:
-        await self._async_run(
-            self.mqtt_server.async_set_display_brightness(device_id, level)
-        )
+        await self._async_run(self.mqtt_server.async_set_display_brightness(device_id, level))

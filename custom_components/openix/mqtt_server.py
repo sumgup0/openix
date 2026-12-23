@@ -170,10 +170,7 @@ class OpenixDevice:
         """Connected, or disconnected so recently that a reconnect is still expected."""
         if self.connected:
             return True
-        return (
-            self.link_lost_at is not None
-            and time.monotonic() - self.link_lost_at < RECONNECT_GRACE_S
-        )
+        return self.link_lost_at is not None and time.monotonic() - self.link_lost_at < RECONNECT_GRACE_S
 
     @property
     def sw_version(self) -> str | None:
@@ -334,9 +331,7 @@ class ListenerLimits:
 # reconnect while strangers hold every handshake slot (see `handshake_proves_host`).
 # Cost ceiling: asyncio allocates a 256 KiB read buffer per TLS connection (measured on Python
 # 3.14.3: `SSLProtocol.max_size`), so 64 connections are about 16 MiB.
-BROKER_LIMITS = ListenerLimits(
-    connections=64, connections_per_host=32, handshakes=32, handshakes_per_host=16
-)
+BROKER_LIMITS = ListenerLimits(connections=64, connections_per_host=32, handshakes=32, handshakes_per_host=16)
 
 # A flood of refused connections must not become a flood of log lines
 REFUSAL_LOG_INTERVAL_S = 60.0
@@ -394,10 +389,7 @@ class TlsGate:
             return "too many unfinished TLS handshakes from this address"
         if len(self._slots) >= limits.connections:
             return "too many open connections"
-        if (
-            host not in self._proven_hosts
-            and sum(slot.handshaking for slot in self._slots) >= limits.handshakes
-        ):
+        if host not in self._proven_hosts and sum(slot.handshaking for slot in self._slots) >= limits.handshakes:
             return "too many unfinished TLS handshakes"
         return None
 
@@ -413,8 +405,7 @@ class TlsGate:
         if self._last_warning is not None and now - self._last_warning < REFUSAL_LOG_INTERVAL_S:
             return
         self._warn(
-            f"Refused {self._refused} connection(s) since the last such message, "
-            f"most recently from {host}: {refusal}"
+            f"Refused {self._refused} connection(s) since the last such message, most recently from {host}: {refusal}"
         )
         self._refused = 0
         self._last_warning = now
@@ -596,9 +587,7 @@ class OpenixMqttServer:
         """Start the TLS 1.2 mTLS MQTT listener."""
         if self._server is not None:
             return
-        await self._async_listen(
-            await self._certs.async_build_ssl_context(require_client_cert=True)
-        )
+        await self._async_listen(await self._certs.async_build_ssl_context(require_client_cert=True))
 
     async def _async_listen(self, ssl_ctx: ssl.SSLContext) -> None:
         # Plain TCP here on purpose: `TlsGate` starts TLS on every connection it lets in
@@ -677,9 +666,7 @@ class OpenixMqttServer:
             self._active_tasks.add(task)
             task.add_done_callback(self._active_tasks.discard)
 
-    async def _handle_client(
-        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
-    ) -> None:
+    async def _handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         # Disable Nagle's algorithm and enable OS TCP keepalive for fast outage detection
         _configure_client_socket(writer.get_extra_info("socket"))
 
@@ -690,9 +677,7 @@ class OpenixMqttServer:
         mac_hint = _mac_from_cn(client_cn)
         cert_fingerprint = _extract_peer_fingerprint(ssl_obj)
 
-        _LOGGER.debug(
-            "Accepted mTLS connection from %s (client_cn=%r)", peer_ip, client_cn[:80]
-        )
+        _LOGGER.debug("Accepted mTLS connection from %s (client_cn=%r)", peer_ip, client_cn[:80])
 
         bound_device: OpenixDevice | None = None
         control_topic: str | None = None
@@ -732,8 +717,7 @@ class OpenixMqttServer:
                 if pkt is None:
                     break
                 if bound_device is not None and (
-                    self.devices.get(bound_device.device_id) is not bound_device
-                    or bound_device.writer is not writer
+                    self.devices.get(bound_device.device_id) is not bound_device or bound_device.writer is not writer
                 ):
                     # Removed meanwhile, or superseded by a newer session of the purifier (whose
                     # close of this socket takes a while): packets already received must not be
@@ -800,9 +784,7 @@ class OpenixMqttServer:
                             control_topic = topic
                             return_codes.append(min(qos, 1))
                         else:
-                            _LOGGER.warning(
-                                "Rejected unexpected MQTT subscribe topic: %r", topic[:80]
-                            )
+                            _LOGGER.warning("Rejected unexpected MQTT subscribe topic: %r", topic[:80])
                             return_codes.append(0x80)
                     writer.write(build_mqtt_suback(pid, return_codes))
                     await writer.drain()
@@ -865,9 +847,7 @@ class OpenixMqttServer:
         finally:
             # Normally the purifier bound in this session. After an error while binding, the
             # purifier that already holds this socket: it must not stay "connected" on a dead link.
-            lost = bound_device or next(
-                (dev for dev in self.devices.values() if dev.writer is writer), None
-            )
+            lost = bound_device or next((dev for dev in self.devices.values() if dev.writer is writer), None)
             if lost is not None and lost.writer is writer:
                 # Publish the loss before the (bounded) TLS close so entities never lag behind
                 lost.writer = None
@@ -882,9 +862,7 @@ class OpenixMqttServer:
                 self._notify(lost)
             await self._close_writer(writer)
 
-    def _bind_refusal(
-        self, device_id: str, mac_hint: str, bound_device: OpenixDevice | None
-    ) -> str | None:
+    def _bind_refusal(self, device_id: str, mac_hint: str, bound_device: OpenixDevice | None) -> str | None:
         """Why this session may not speak for `device_id`, or None when it may.
 
         The client certificate CN names exactly one purifier (`certs.mint_purifier_credentials`),
@@ -913,15 +891,12 @@ class OpenixMqttServer:
         # Nor for a MAC that already belongs to another purifier: that one (the same unit under
         # another id, or a different unit) is what this certificate was issued for.
         if any(
-            other is not dev and _bare_mac(other.mac_hint) == _bare_mac(mac_hint)
-            for other in self.devices.values()
+            other is not dev and _bare_mac(other.mac_hint) == _bare_mac(mac_hint) for other in self.devices.values()
         ):
             return "client certificate belongs to another purifier"
         return None
 
-    def _refuse(
-        self, device_id: object, peer_ip: str, client_cn: str, refusal: str
-    ) -> NoReturn:
+    def _refuse(self, device_id: object, peer_ip: str, client_cn: str, refusal: str) -> NoReturn:
         """Log one bounded, repr-escaped line and refuse the bind (the caller closes the session).
 
         A refused purifier keeps retrying, so only the first attempt is a warning until that
@@ -935,8 +910,7 @@ class OpenixMqttServer:
         self._warned_refusals.add(key)
         _LOGGER.log(
             level,
-            "Refused purifier session from %s (cn=%r, device_id=%r): %s"
-            " (further attempts are logged at debug level)",
+            "Refused purifier session from %s (cn=%r, device_id=%r): %s (further attempts are logged at debug level)",
             peer_ip,
             client_cn[:80],
             shown,
@@ -1117,9 +1091,7 @@ class OpenixMqttServer:
 
         # Detect cold boot after a power outage: Winix C545 emits A240 (version/lifetime,
         # sent only on boot) AND an initial A210 with A02="0" (hardware defaults to OFF).
-        within_boot = (
-            time.monotonic() - bound_device.session_connected_at
-        ) <= POWER_OUTAGE_BOOT_WINDOW_S
+        within_boot = (time.monotonic() - bound_device.session_connected_at) <= POWER_OUTAGE_BOOT_WINDOW_S
         if api_no == "A240" and within_boot:
             bound_device.session_saw_a240 = True
         elif api_no == "A210":
@@ -1180,9 +1152,7 @@ class OpenixMqttServer:
             # Explicit user/automation commands always supersede any pending outage resume
             dev.resume_candidate = None
 
-            payload = build_a211_command(
-                dev.device_id, dev.device_group, attr_key, attr_value, model_id=dev.model_id
-            )
+            payload = build_a211_command(dev.device_id, dev.device_group, attr_key, attr_value, model_id=dev.model_id)
             pid = dev.alloc_packet_id()
             packet = build_mqtt_publish(dev.control_topic, payload, qos=1, packet_id=pid)
 
@@ -1243,9 +1213,7 @@ class OpenixMqttServer:
         """Run one operation at a time per purifier and publish its result once."""
         dev = self.devices.get(device_id)
         if dev is None:
-            raise OpenixCommandError(
-                "unknown_device", "This purifier is not known to Openix"
-            )
+            raise OpenixCommandError("unknown_device", "This purifier is not known to Openix")
         # Held from the moment the operation is queued, so back-to-back operations
         # (e.g. a dragged HomeKit slider) also publish only their final state.
         dev.hold_count += 1
@@ -1267,9 +1235,7 @@ class OpenixMqttServer:
         except OSError as err:  # includes ConnectionError and TLS errors while sending
             raise OpenixCommandError("offline", "The purifier is offline") from err
         if not confirmed:
-            raise OpenixCommandError(
-                "not_confirmed", "The purifier did not confirm the change"
-            )
+            raise OpenixCommandError("not_confirmed", "The purifier did not confirm the change")
 
     async def _ensure_on(self, dev: OpenixDevice) -> None:
         if not (dev.state.has_status and dev.state.power):
@@ -1290,9 +1256,7 @@ class OpenixMqttServer:
     async def async_set_display_brightness(self, device_id: str, level: str) -> None:
         code = BRIGHTNESS_TO_CODE.get(level)
         if code is None:
-            raise OpenixCommandError(
-                "unsupported_brightness", f"Unsupported display brightness: {level!r}"
-            )
+            raise OpenixCommandError("unsupported_brightness", f"Unsupported display brightness: {level!r}")
         async with self._operation(device_id) as dev:
             await self._step(dev, ATTR_DISPLAY_BRIGHTNESS, code)
 
@@ -1314,9 +1278,7 @@ class OpenixMqttServer:
                 await self._step(dev, ATTR_MODE, "02")
             await self._step(dev, ATTR_FAN, code)
 
-    async def async_restore_snapshot(
-        self, device_id: str, snapshot: PowerOutageSnapshot
-    ) -> None:
+    async def async_restore_snapshot(self, device_id: str, snapshot: PowerOutageSnapshot) -> None:
         """Bring a purifier back to the mode, speed and PlasmaWave it had before an outage."""
         async with self._operation(device_id) as dev:
             await self._step(dev, ATTR_POWER, "1")

@@ -49,9 +49,7 @@ MAC = "AABBCC112233"
 DEVICE_ID = "AABBCC112233_HA00000001"  # MAC plus the setup token of its last pairing
 
 
-async def wait_for(
-    condition: Callable[[], Any], timeout_s: float = 5.0, message: str = "condition"
-) -> None:
+async def wait_for(condition: Callable[[], Any], timeout_s: float = 5.0, message: str = "condition") -> None:
     """Poll until `condition()` is truthy; fail the test if it never becomes true."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_s
@@ -64,7 +62,6 @@ async def wait_for(
 @dataclass(frozen=True)
 class Pki:
     """Device CA, broker certificate and one purifier client certificate."""
-
 
     storage_data: dict[str, Any]
     server_cert_pem: str
@@ -156,18 +153,14 @@ class FakePurifier:
     # What the helper would put in the address right now: the key of the window that is open
     window_key: Callable[[], str | None] = staticmethod(lambda: None)
 
-    def __init__(
-        self, pki: Pki, port: int, *, mac: str = MAC, device_id: str = DEVICE_ID, model: str = "C545"
-    ) -> None:
+    def __init__(self, pki: Pki, port: int, *, mac: str = MAC, device_id: str = DEVICE_ID, model: str = "C545") -> None:
         self._pki = pki
         self._port = port
         self.mac = mac
         self.device_id = device_id
         self.model = model  # the model id the unit names in its topics and reports
         # The pre-made certificate belongs to the default unit; a new unit must call provision()
-        self._credentials: tuple[str, str] | None = (
-            (pki.device_cert_pem, pki.device_key_pem) if mac == MAC else None
-        )
+        self._credentials: tuple[str, str] | None = (pki.device_cert_pem, pki.device_key_pem) if mac == MAC else None
         self.attrs: dict[str, str] = _boot_attrs()
         self.ignore: set[str] = set()
         self.received: list[tuple[str, str]] = []
@@ -187,9 +180,7 @@ class FakePurifier:
 
     async def provision(self, auth_port: int) -> None:
         """Fetch the client certificate from the local /auth server, as a factory-reset unit does."""
-        token = (await self._auth_get(auth_port, f"/auth/register/token/{self.mac}"))["body"][
-            "token"
-        ]
+        token = (await self._auth_get(auth_port, f"/auth/register/token/{self.mac}"))["body"]["token"]
         reply = await self._auth_get(auth_port, f"/auth/register/auth/{self.mac}/{token}")
         assert reply["headers"]["resultCode"] == "S100", reply
         self._credentials = (reply["body"]["deviceCert"], reply["body"]["privateKey"])
@@ -212,13 +203,9 @@ class FakePurifier:
         ctx.minimum_version = ctx.maximum_version = ssl.TLSVersion.TLSv1_2
         ctx.set_ciphers("AES128-SHA256:AES256-SHA256")
         ctx.load_verify_locations(cadata=self._pki.server_cert_pem)
-        reader, writer = await asyncio.open_connection(
-            "127.0.0.1", port, ssl=ctx, server_hostname=BROKER_HOST
-        )
+        reader, writer = await asyncio.open_connection("127.0.0.1", port, ssl=ctx, server_hostname=BROKER_HOST)
         try:
-            writer.write(
-                f"GET {path} HTTP/1.1\r\nHost: {BROKER_HOST}\r\nConnection: close\r\n\r\n".encode()
-            )
+            writer.write(f"GET {path} HTTP/1.1\r\nHost: {BROKER_HOST}\r\nConnection: close\r\n\r\n".encode())
             await writer.drain()
             raw = await asyncio.wait_for(reader.read(), timeout=30)
             head, body = raw.split(b"\r\n\r\n", 1)
@@ -242,9 +229,7 @@ class FakePurifier:
             ctx.set_ciphers("AES128-SHA256:AES256-SHA256")
             ctx.load_verify_locations(cadata=self._pki.server_cert_pem)
             ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
-        reader, writer = await asyncio.open_connection(
-            "127.0.0.1", self._port, ssl=ctx, server_hostname=BROKER_HOST
-        )
+        reader, writer = await asyncio.open_connection("127.0.0.1", self._port, ssl=ctx, server_hostname=BROKER_HOST)
         proto = b"\x00\x04MQTT\x04\x02\x00\x3c"
         client_id = b"c545-ha-test"
         body = proto + len(client_id).to_bytes(2, "big") + client_id
@@ -289,9 +274,7 @@ class FakePurifier:
         elif key == "A03" and was_sleeping:
             self.attrs["A04"] = "01"
 
-    async def send(
-        self, api_no: str, attributes: dict[str, str], *, topic: str | None = None
-    ) -> None:
+    async def send(self, api_no: str, attributes: dict[str, str], *, topic: str | None = None) -> None:
         """Publish one Winix event (A100/A210/A220/A240...) to the broker."""
         assert self._writer is not None
         topic = topic or f"Winix/Event/Air01/{self.model}/{self.device_id}"
@@ -397,9 +380,7 @@ class FakeCertAuthority:
         self, fullchain_pem: str, expected_hostname: str, *, private_key_pem: str | None = None
     ) -> tuple[datetime, datetime]:
         if not self.accept_manual:
-            return validate_c545_chain(
-                fullchain_pem, expected_hostname, private_key_pem=private_key_pem
-            )
+            return validate_c545_chain(fullchain_pem, expected_hostname, private_key_pem=private_key_pem)
         now = datetime.now(UTC)
         return now - timedelta(days=1), now + timedelta(days=60)
 
