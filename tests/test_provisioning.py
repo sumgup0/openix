@@ -1036,6 +1036,19 @@ def _menus_and_progress() -> tuple[set[str], dict[str, set[str]]]:
     return progress, menus
 
 
+def test_the_waiting_screens_say_that_nothing_checks_the_commands_themselves() -> None:
+    # The commands check the helper, but they arrive with the screen: over plain http, or behind
+    # a certificate the browser warned about, whoever is on the path can alter them. The pairing
+    # page says so; the wizard shows the same commands and has to say it too.
+    base = ROOT / "custom_components/openix"
+    texts = json.loads((base / "strings.json").read_text(encoding="utf-8"))["options"]["progress"]
+    for action in ("wait_for_purifier", "wait_for_purifier_again"):
+        text = texts[action]
+        assert "nothing checks the commands themselves" in text, action
+        assert "plain http" in text and "certificate" in text and "network you trust" in text, action
+        assert text.index("{win_cmd}") < text.index("network you trust"), action  # after the commands
+
+
 def test_wizard_progress_and_menus_have_translations_and_real_steps() -> None:
     base = ROOT / "custom_components/openix"
     options = json.loads((base / "strings.json").read_text(encoding="utf-8"))["options"]
