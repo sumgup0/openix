@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import socket
 import time
 from datetime import timedelta
@@ -58,10 +59,8 @@ def failing_renewal(monkeypatch: pytest.MonkeyPatch):
 
 
 async def _renew_and_ignore_errors(hub) -> None:
-    try:
+    with contextlib.suppress(CertProvisionError):
         await hub.async_renew_certificate()
-    except CertProvisionError:
-        pass
 
 
 async def test_a_healthy_installation_has_no_issues(hass: HomeAssistant, hub, online) -> None:

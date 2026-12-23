@@ -17,6 +17,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import http.server
 import json
 import socket
@@ -313,10 +314,8 @@ def handle_mqtt_client(
         print(f"[{time.strftime('%H:%M:%S')}] [MQTT] Error from {addr}: {type(exc).__name__}: {exc}", flush=True)
     finally:
         store.remove(ssock)
-        try:
+        with contextlib.suppress(Exception):
             ssock.close()
-        except Exception:
-            pass
 
 
 def command_file_watcher(cmd_file: Path, store: ActiveClientStore) -> None:

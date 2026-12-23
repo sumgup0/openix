@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import re
 import secrets
@@ -509,10 +510,8 @@ class OpenixHub:
         self._stopped = True
         if self._renewal_task is not None:
             self._renewal_task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await self._renewal_task
-            except asyncio.CancelledError:
-                pass
             self._renewal_task = None
 
         for task in list(self._recovery_tasks):

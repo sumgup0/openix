@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import ssl
@@ -285,12 +286,10 @@ def test_full_local_auth_then_mtls_mqtt_control_e2e() -> None:
                     assert mqtt_srv.is_running
                 finally:
                     writer.close()
-                    try:
+                    # The reload above already dropped this socket from the broker side;
+                    # whether the client sees a clean close or a reset is a timing matter
+                    with contextlib.suppress(ConnectionError):
                         await writer.wait_closed()
-                    except ConnectionError:
-                        # The reload above already dropped this socket from the broker side;
-                        # whether the client sees a clean close or a reset is a timing matter
-                        pass
         finally:
             await asyncio.wait_for(auth_srv.async_stop(), timeout=3.0)
             await asyncio.wait_for(mqtt_srv.async_stop(), timeout=3.0)

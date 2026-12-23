@@ -15,6 +15,7 @@ Assistant's own 25-year Openix Local Device CA.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -221,10 +222,8 @@ class OpenixAuthServer:
             self._active_writers.clear()
             if tasks:
                 await asyncio.wait(tasks, timeout=SOCKET_CLOSE_TIMEOUT_S)
-            try:
+            with contextlib.suppress(Exception):
                 await asyncio.wait_for(server.wait_closed(), timeout=2.0)
-            except Exception:  # noqa: BLE001
-                pass
             self._emit("info", "Local pairing server closed.", None)
 
     async def async_reload_tls(self) -> None:
@@ -475,8 +474,6 @@ class OpenixAuthServer:
 
     @staticmethod
     async def _close_writer(writer: asyncio.StreamWriter) -> None:
-        try:
+        with contextlib.suppress(Exception):
             writer.close()
             await writer.wait_closed()
-        except Exception:  # noqa: BLE001
-            pass

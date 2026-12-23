@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
@@ -334,10 +335,8 @@ async def request_relay_certificate(
                 )
             if resp.status != 200:
                 detail = raw[:300]
-                try:
+                with contextlib.suppress(Exception):
                     detail = json.loads(raw).get("error", detail)
-                except Exception:  # noqa: BLE001
-                    pass
                 raise CertProvisionError(
                     f"Certificate relay could not issue certificate ({resp.status}): {detail}",
                     error_code="relay_error",

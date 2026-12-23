@@ -15,6 +15,7 @@ Generates ephemeral RSA-2048 CA + server cert into --cert-dir (never committed).
 """
 
 import argparse
+import contextlib
 import datetime
 import email.utils
 import json
@@ -297,10 +298,8 @@ def handle_http_client(
         conn.sendall(wire)
         log(tag, f"  -> Served {desc} in single write ({len(wire)} B total)")
         time.sleep(0.05)
-        try:
+        with contextlib.suppress(Exception):
             conn.shutdown(socket.SHUT_WR)
-        except Exception:
-            pass
         conn.settimeout(0.5)
         try:
             while conn.recv(256):
@@ -310,10 +309,8 @@ def handle_http_client(
     except Exception as e:
         log(tag, f"Client {addr} ended: {type(e).__name__}: {e}")
     finally:
-        try:
+        with contextlib.suppress(Exception):
             conn.close()
-        except Exception:
-            pass
 
 
 def serve_http(
@@ -419,10 +416,8 @@ def handle_mqtt_client(raw_sock: socket.socket, addr, tls_ctx: ssl.SSLContext | 
     except Exception as e:
         log(tag, f"Client {addr} ended: {type(e).__name__}: {e}")
     finally:
-        try:
+        with contextlib.suppress(Exception):
             conn.close()
-        except Exception:
-            pass
 
 
 def serve_mqtt(bind_host: str, port: int, tls_ctx: ssl.SSLContext | None, tag: str):

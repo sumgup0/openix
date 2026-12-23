@@ -304,10 +304,8 @@ def _configure_client_socket(raw_sock: Any) -> None:
     ):
         if opt is None:
             continue
-        try:
+        with contextlib.suppress(OSError):
             raw_sock.setsockopt(level, opt, val)
-        except OSError:
-            pass
 
 
 @dataclass(frozen=True)
@@ -643,10 +641,8 @@ class OpenixMqttServer:
         self._active_tasks.clear()
 
         if server is not None:
-            try:
+            with contextlib.suppress(Exception):
                 await asyncio.wait_for(server.wait_closed(), timeout=2.0)
-            except Exception:  # noqa: BLE001
-                pass
 
     def _client_connected(
         self,

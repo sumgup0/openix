@@ -8,7 +8,7 @@ import ssl
 import sys
 import threading
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -227,10 +227,8 @@ def test_oversized_header_block_does_not_take_the_server_down() -> None:
                 pass  # the server may reset the connection; that is the intended outcome
             finally:
                 writer.close()
-                try:
+                with suppress(ssl.SSLError, OSError):
                     await writer.wait_closed()
-                except (ssl.SSLError, OSError):
-                    pass
 
             body = _json_body(await _raw_get(port, "/auth/register/token/AABBCC112233", server_pem))
             assert body["headers"]["resultCode"] == "S100"
