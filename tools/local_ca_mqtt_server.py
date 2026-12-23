@@ -350,15 +350,17 @@ def main() -> None:
     ap.add_argument("--mqtt-port", type=int, default=18883, help="TLS MQTT port")
     ap.add_argument(
         "--cert-dir",
-        default=Path.home() / ".openix-lab" / "ca-mqtt",
-        help="Directory for generated local CA/server certs",
+        help="Directory for generated local CA/server certs (default: ~/.openix-lab/ca-mqtt)",
     )
     ap.add_argument("--sni", default=DEFAULT_SNI, help="Expected MQTT SNI hostname")
     ap.add_argument("--cmd-file", help="Optional JSON command file path (default: cmd.json in --cert-dir)")
     ap.add_argument("--duration", type=int, default=0, help="Auto-exit after N seconds (0 = run forever)")
     args = ap.parse_args()
 
-    ca_pem, srv_pem, srv_key = ensure_certs(Path(args.cert_dir), args.sni)
+    cert_dir = Path(args.cert_dir) if args.cert_dir else Path.home() / ".openix-lab" / "ca-mqtt"
+    cmd_file = Path(args.cmd_file) if args.cmd_file else cert_dir / "cmd.json"
+
+    ca_pem, srv_pem, srv_key = ensure_certs(cert_dir, args.sni)
     ca_bytes = ca_pem.read_bytes()
     print(f"[INIT] Local Root CA: {ca_pem} ({len(ca_bytes)} bytes)", flush=True)
     print(f"[INIT] Server Cert:   {srv_pem}", flush=True)
@@ -381,16 +383,14 @@ def main() -> None:
     print(f"[INIT] TLS 1.2 MQTT server listening on {args.bind}:{args.mqtt_port}", flush=True)
 
     store = ActiveClientStore()
-    threading.Thread(
-        target=command_file_watcher, args=(Path(args.cmd_file or Path(args.cert_dir) / "cmd.json"), store), daemon=True
-    ).start()
+    threading.Thread(target=command_file_watcher, args=(cmd_file, store), daemon=True).start()
 
     deadline = time.time() + args.duration if args.duration > 0 else None
     try:
         while deadline is None or time.time() < deadline:
             try:
                 conn, addr = mqtt_srv.accept()
-            except TimeoutError:
+            except socket.timeout:  # noqa: UP041  (not the same as TimeoutError before Python 3.10)
                 continue
             threading.Thread(target=handle_mqtt_client, args=(conn, addr, ctx, store), daemon=True).start()
     except KeyboardInterrupt:
