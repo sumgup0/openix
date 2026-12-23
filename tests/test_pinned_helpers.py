@@ -7,6 +7,7 @@ import functools
 import hashlib
 import os
 import re
+import shutil
 import ssl
 import subprocess
 import threading
@@ -64,12 +65,15 @@ def test_pinned_commands_skip_the_certificate_check_but_carry_the_hash_and_the_s
     digests = HelperDigests(py="a" * 96, ps1="b" * 96)
     mac, win = pair_commands(BASE, "K" * 16, digests)
     assert f"curl -fsSLk '{BASE}/openix/pair.py?pinned' -o" in mac
-    assert f"curl.exe -fsSLk -o $f '{BASE}/openix/pair.ps1?pinned'" in win
+    assert '$c="$env:SystemRoot\\System32\\curl.exe"' in win  # the Windows copy, not one on PATH
+    assert f"& $c -fsSLk -o $f '{BASE}/openix/pair.ps1?pinned'" in win
     assert "a" * 96 in mac and "sha384" in mac
     assert "b" * 96 in win and "-Algorithm SHA384" in win
     assert f"--status-url '{BASE}/openix/pair/status' --window-key {'K' * 16}" in mac
     assert f"-StatusUrl '{BASE}/openix/pair/status' -WindowKey {'K' * 16}" in win
-    assert "irm " not in win
+    # irm only as the fallback without that curl.exe, and with its normal certificate check
+    assert win.count("irm ") == 1 and f"else {{ irm '{BASE}/openix/pair.ps1?pinned' -OutFile $f }}" in win
+    assert "SkipCertificateCheck" not in win and "CertificateValidationCallback" not in win
     for cmd in (mac, win):
         # Never piped into an interpreter ("||" is fine): that would take the keyboard away
         assert re.search(r"(?<!\|)\|(?!\|)", cmd) is None and "iex" not in cmd.lower() and cmd.isascii()
@@ -116,6 +120,40 @@ def test_mac_command_runs_the_helper_only_if_its_hash_matches(
         assert (res.returncode == 0) is ran
         assert ("not the one Home Assistant offered" in res.stderr) is not ran
         assert not list(tmp_dir.glob("openix_pair.??????"))
+
+
+@pytest.mark.parametrize("shell", _POSIX_SHELLS)
+def test_pinned_mac_command_reports_a_failed_download_as_curl_failing_and_not_as_another_helper(
+    tmp_path: Path, shell: str
+) -> None:
+    res, tmp_dir = _run_mac_command(tmp_path, shell, "echo 'print(\"PARTIAL\")' > \"$4\"; exit 22", form="pinned")
+    assert res.returncode == 22, res.stdout + res.stderr
+    assert res.stdout == ""
+    assert "not the one Home Assistant offered" not in res.stderr
+    assert sorted(p.name for p in tmp_dir.iterdir()) == ["argparse.py", "openix_pair.py"]
+
+
+@pytest.mark.parametrize("shell", _POSIX_SHELLS)
+def test_pinned_mac_command_without_a_working_python3_shows_that_and_not_a_wrong_helper(
+    tmp_path: Path, shell: str
+) -> None:
+    # The macOS stub that offers to install the developer tools, or no python3 at all: the user
+    # must see that, not "the downloaded helper is not the one Home Assistant offered".
+    stub = "echo 'xcode-select: note: No developer tools were found, requesting install.' >&2; exit 1"
+    res, tmp_dir = _run_mac_command(
+        tmp_path, shell, "echo 'print(\"HELPER RAN\")' > \"$4\"", form="pinned", stubs={"python3": stub})
+    assert res.returncode != 0
+    assert "No developer tools were found" in res.stderr
+    assert "not the one Home Assistant offered" not in res.stderr, res.stderr
+    assert "HELPER RAN" not in res.stdout
+    assert sorted(p.name for p in tmp_dir.iterdir()) == ["argparse.py", "openix_pair.py"]
+
+
+def test_the_message_of_the_hash_check_fits_in_the_single_quoted_shell_argument() -> None:
+    from openix.provisioning import _NOT_OFFERED, _PY_HASH_CHECK
+
+    assert "'" not in _PY_HASH_CHECK and "'" not in _NOT_OFFERED and '"' not in _NOT_OFFERED
+    assert _NOT_OFFERED in _PY_HASH_CHECK
 
 
 @pytest.mark.parametrize("shell", _WINDOWS_SHELLS)
@@ -251,3 +289,93 @@ def test_ps1_helper_reads_the_status_from_a_home_assistant_with_a_self_signed_ce
             server.shutdown()
     assert res.stdout.splitlines() == ["count=1 active=True", "dead=True"], res.stdout + res.stderr
     assert res.returncode == 0  # a failed request must not become the helper's exit status
+
+
+@pytest.mark.parametrize("shell", _WINDOWS_SHELLS)
+def test_ps1_helper_treats_an_oversized_status_as_unreachable(tmp_path: Path, shell: str) -> None:
+    # The status request is not checked, so whoever answers it must not be able to make the
+    # helper hold an answer of any size.
+    script = render_pair_ps1(**SETTINGS)
+    function = re.search(r"^function Get-PairStatus\(.*?^}\n", script, re.S | re.M)
+    assert function is not None
+    server = test_provisioning._status_server(test_provisioning._oversized)
+    try:
+        probe = tmp_path / "probe.ps1"
+        probe.write_text(
+            function.group(0)
+            + f"$st = Get-PairStatus 'http://127.0.0.1:{server.server_port}/openix/pair/status'\n"
+            + '"none=$($null -eq $st)"\n',
+            encoding="ascii",
+        )
+        res = subprocess.run(
+            [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(probe)],
+            capture_output=True, text=True, timeout=90,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert res.stdout.splitlines() == ["none=True"], res.stdout + res.stderr
+    assert res.returncode == 0
+
+
+# Makes System32\curl.exe look absent to the command, for the fallback tests only. Pointing
+# SystemRoot elsewhere is not an option: Windows PowerShell 5.1 then fails to start the helper
+# ("Loading managed Windows PowerShell failed with error 8009001d") and irm cannot load Winsock.
+# A function named Test-Path in the session shadows the cmdlet inside the command's & { } block.
+# Every other call is passed on unchanged: Get-FileHash in 5.1 is a script that calls Test-Path too.
+_NO_SYSTEM_CURL = (
+    "function Test-Path { [CmdletBinding()] param([Parameter(Position=0)][string[]]$Path, "
+    "[string[]]$LiteralPath, [Microsoft.PowerShell.Commands.TestPathType]$PathType) "
+    "if ($LiteralPath -like '*\\System32\\curl.exe') { return $false }; "
+    "Microsoft.PowerShell.Management\\Test-Path @PSBoundParameters }; "
+)
+
+
+@pytest.mark.parametrize("shell", _WINDOWS_SHELLS)
+def test_pinned_windows_command_falls_back_to_irm_without_the_windows_curl_and_still_checks_the_hash(
+    tmp_path: Path, shell: str
+) -> None:
+    helper = "param([string]$StatusUrl) Write-Output ('HELPER RAN ' + $StatusUrl); exit 4"
+    (tmp_path / "good").mkdir()
+    res, tmp_dir = _run_windows_command(
+        tmp_path / "good", shell, helper, before=_NO_SYSTEM_CURL, after='; "status $LASTEXITCODE"', form="pinned")
+    assert "HELPER RAN http://127.0.0.1:" in res.stdout, res.stdout + res.stderr
+    assert res.stdout.rstrip().endswith("status 4")  # the helper's own exit code survives
+    assert _windows_temp_files(tmp_dir) == ["openix_pair.ps1"]
+
+
+@pytest.mark.parametrize("shell", _WINDOWS_SHELLS)
+def test_pinned_windows_command_falling_back_to_irm_runs_nothing_whose_hash_differs(
+    tmp_path: Path, shell: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    digests = HelperDigests(py="", ps1="0" * 96)
+    monkeypatch.setattr(test_provisioning, "pair_commands", functools.partial(pair_commands, digests=digests))
+    res, tmp_dir = _run_windows_command(tmp_path, shell, "Write-Output 'HELPER RAN'", before=_NO_SYSTEM_CURL)
+    assert res.returncode != 0 and "HELPER RAN" not in res.stdout
+    assert "not the one Home Assistant offered" in res.stderr, res.stderr
+    assert _windows_temp_files(tmp_dir) == ["openix_pair.ps1"]
+
+
+@pytest.mark.parametrize("shell", _WINDOWS_SHELLS)
+def test_pinned_windows_command_uses_the_windows_curl_and_not_one_found_first_on_path(
+    tmp_path: Path, shell: str
+) -> None:
+    # Any program would do as the stand-in; a copy of a signed Windows one is not blocked, and if
+    # it ran instead of curl, the download would fail.
+    system32 = Path(os.environ["SYSTEMROOT"]) / "System32"
+    assert (system32 / "curl.exe").exists()
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    shutil.copyfile(system32 / "hostname.exe", bin_dir / "curl.exe")
+    helper = "param([string]$StatusUrl) Write-Output ('HELPER RAN ' + $StatusUrl)"
+    res, _tmp_dir = _run_windows_command(
+        tmp_path, shell, helper, form="pinned", env={"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"})
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "HELPER RAN http://127.0.0.1:" in res.stdout
+
+
+@pytest.mark.parametrize("shell", _WINDOWS_SHELLS)
+def test_pinned_windows_command_keeps_the_curl_path_out_of_the_users_session(tmp_path: Path, shell: str) -> None:
+    res, _tmp_dir = _run_windows_command(
+        tmp_path, shell, "Write-Output 'HELPER RAN'", before="$c='mine'; ", after='; "c=$c"', form="pinned")
+    assert res.stdout.splitlines() == ["HELPER RAN", "c=mine"], res.stdout + res.stderr

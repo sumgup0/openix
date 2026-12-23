@@ -8,6 +8,8 @@ derivation and hostile Wi-Fi names/passwords are verified byte for byte.
 from __future__ import annotations
 
 import ast
+import contextlib
+import hashlib
 import html
 import json
 import os
@@ -31,6 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "custom_components"))
 
 from openix.provisioning import (  # noqa: E402
+    HelperDigests,
     OpenixPairPageView,
     OpenixPairStatusView,
     mac_tail,
@@ -560,6 +563,67 @@ def test_home_network_detection_per_os_and_hidden_names_are_ignored() -> None:
     assert _detect("Linux", {("iwgetid", "-r"): "WINIX SMART 1234\n"}) == ""  # already on the setup network
 
 
+def _status_server(send: object) -> HTTPServer:
+    """A local status endpoint whose answer is written by `send(wfile)`."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            send(self)  # type: ignore[operator]
+
+        def log_message(self, *_args: object) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def _oversized(handler: BaseHTTPRequestHandler) -> None:
+    # Valid JSON, just too much of it: whoever answers the unchecked request must not fill memory.
+    body = b'{"active": true, "pad": "' + b"x" * 70000 + b'"}'
+    handler.send_response(200)
+    handler.send_header("Content-Length", str(len(body)))
+    handler.end_headers()
+    handler.wfile.write(body)
+
+
+def _dripping(handler: BaseHTTPRequestHandler) -> None:
+    # One byte at a time, each well inside the per-read timeout: only an overall deadline ends it.
+    handler.send_response(200)
+    handler.send_header("Content-Length", "100000")
+    handler.end_headers()
+    try:
+        for _ in range(100):
+            handler.wfile.write(b" ")
+            handler.wfile.flush()
+            time.sleep(0.05)
+    except OSError:
+        pass
+
+
+def test_the_helper_reads_a_small_status_and_treats_a_huge_or_endless_one_as_unreachable() -> None:
+    ns = _load_script_namespace()
+    assert ns["STATUS_MAX_BYTES"] == 65536 and ns["STATUS_DEADLINE_S"] == 8.0
+    ns["STATUS_DEADLINE_S"] = 1.0  # the real deadline, shortened so the test stays fast
+
+    def small(handler: BaseHTTPRequestHandler) -> None:
+        body = b'{"active": true, "newly_paired_count": 1}'
+        handler.send_response(200)
+        handler.send_header("Content-Length", str(len(body)))
+        handler.end_headers()
+        handler.wfile.write(body)
+
+    for send, expected in ((small, {"active": True, "newly_paired_count": 1}), (_oversized, None), (_dripping, None)):
+        server = _status_server(send)
+        try:
+            started = time.monotonic()
+            assert ns["fetch_status"](f"http://127.0.0.1:{server.server_port}/openix/pair/status") == expected, send
+            assert time.monotonic() - started < 3.0, send
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
 def test_command_helper_never_raises_or_hangs() -> None:
     ns = _load_script_namespace()
     assert ns["_cmd_output"](["definitely-not-a-real-command-xyz"]) == ""
@@ -820,22 +884,56 @@ def test_pair_commands_download_to_a_file_then_run_it() -> None:
     assert "-OutFile" in win and "-File" in win
 
 
-def _run_mac_command(tmp_path: Path, shell: str, curl_body: str) -> tuple[subprocess.CompletedProcess[str], Path]:
-    """Run the Mac/Linux one-liner in a real shell with a stand-in `curl`; returns the result and its TMPDIR."""
-    bin_dir, tmp_dir = tmp_path / "bin", tmp_path / "tmp dir"
+@pytest.fixture(params=["unpinned", "pinned"])
+def form(request: pytest.FixtureRequest) -> str:
+    """Which one-liner a command test runs: the fallback without a hash, or the pinned one."""
+    return str(request.param)
+
+
+def _mac_digests(shell: str, curl_body: str, scratch: Path) -> HelperDigests:
+    """Digests matching whatever the stand-in `curl` writes, so the pinned command runs it.
+
+    The body is run once on its own (own session: some bodies "press Ctrl-C"); if it wrote no
+    file, the download fails anyway and any digest will do.
+    """
+    out = scratch / "probe_download"
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        subprocess.run([shell, "-c", curl_body, "curl", "-fsSLk", "URL", "-o", str(out)],
+                       capture_output=True, timeout=10, start_new_session=True)
+    data = out.read_bytes() if out.exists() else b""
+    return HelperDigests(py=hashlib.sha384(data).hexdigest() if data else "0" * 96, ps1="")
+
+
+def _run_mac_command(
+    tmp_path: Path, shell: str, curl_body: str, *, form: str | None = None, stubs: dict[str, str] | None = None
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """Run the Mac/Linux one-liner in a real shell with a stand-in `curl`; returns the result and its TMPDIR.
+
+    `form` "pinned" renders the command with digests of what the stand-in writes; None or
+    "unpinned" calls `pair_commands` without them. `stubs` adds more stand-in programs.
+    """
+    bin_dir, tmp_dir, cwd = tmp_path / "bin", tmp_path / "tmp dir", tmp_path / "cwd"
     bin_dir.mkdir()
     tmp_dir.mkdir()
-    curl = bin_dir / "curl"
-    curl.write_text(f"#!/bin/sh\n# called as: curl -fsSL URL -o FILE\n{curl_body}\n", encoding="utf-8")
-    curl.chmod(0o755)
-    mac, _win = pair_commands("http://ha.local:8123")
+    cwd.mkdir()
+    for name, body in {"curl": f"# called as: curl -fsSL(k) URL -o FILE\n{curl_body}", **(stubs or {})}.items():
+        (bin_dir / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        (bin_dir / name).chmod(0o755)
+    if form == "pinned":
+        (tmp_path / "probe").mkdir()
+        mac, _win = pair_commands("http://ha.local:8123", None, _mac_digests(shell, curl_body, tmp_path / "probe"))
+    else:
+        mac, _win = pair_commands("http://ha.local:8123")
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "TMPDIR": str(tmp_dir)}
     # A module another local user planted next to the download must not be imported by the helper.
     (tmp_dir / "argparse.py").write_text("print('PLANTED MODULE RAN')\n", encoding="utf-8")
+    # The same for the hash check of the pinned command (python3 -c): it would import from the
+    # current directory, which may be one somebody else can write to.
+    (cwd / "hashlib.py").write_text("print('PLANTED MODULE RAN')\n", encoding="utf-8")
     # The fixed name the command used to write to, pre-created by another local user.
     (tmp_dir / "openix_pair.py").write_text("print('PRE-CREATED FILE')\n", encoding="utf-8")
     res = subprocess.run([shell, "-c", mac], input="typed\n", capture_output=True, text=True, timeout=60, env=env,
-                         start_new_session=True)  # own process group, so a test can "press Ctrl-C" in it
+                         cwd=cwd, start_new_session=True)  # own process group, so a test can "press Ctrl-C" in it
     return res, tmp_dir
 
 
@@ -847,9 +945,11 @@ _POSIX_SHELLS = [
 
 
 @pytest.mark.parametrize("shell", _POSIX_SHELLS)
-def test_mac_command_runs_the_helper_from_a_private_unique_file_and_removes_it(tmp_path: Path, shell: str) -> None:
+def test_mac_command_runs_the_helper_from_a_private_unique_file_and_removes_it(
+    tmp_path: Path, shell: str, form: str
+) -> None:
     helper = "import argparse, os, sys; print(oct(os.stat(sys.argv[0]).st_mode & 0o777), sys.argv[0], input())"
-    res, tmp_dir = _run_mac_command(tmp_path, shell, f"echo '{helper}' > \"$4\"")
+    res, tmp_dir = _run_mac_command(tmp_path, shell, f"echo '{helper}' > \"$4\"", form=form)
     assert res.returncode == 0, res.stdout + res.stderr
     assert "PLANTED" not in res.stdout and res.stderr == ""
     # Owner-only, in TMPDIR, with a random part, and the keyboard still reaches the helper.
@@ -861,9 +961,9 @@ def test_mac_command_runs_the_helper_from_a_private_unique_file_and_removes_it(t
 @pytest.mark.parametrize("shell", _POSIX_SHELLS)
 @pytest.mark.parametrize("curl_body,status", [("exit 22", 22), ("echo 'raise SystemExit(3)' > \"$4\"", 3)])
 def test_mac_command_reports_the_status_of_the_step_that_failed(
-    tmp_path: Path, shell: str, curl_body: str, status: int
+    tmp_path: Path, shell: str, curl_body: str, status: int, form: str
 ) -> None:
-    res, _tmp_dir = _run_mac_command(tmp_path, shell, curl_body)
+    res, _tmp_dir = _run_mac_command(tmp_path, shell, curl_body, form=form)
     assert res.returncode == status, res.stdout + res.stderr
 
 
@@ -872,15 +972,17 @@ def test_mac_command_reports_the_status_of_the_step_that_failed(
     pytest.param("kill -INT 0; sleep 5", id="during-download"),
     pytest.param("echo 'import os; os.killpg(0, 2); input()' > \"$4\"", id="during-helper"),
 ])
-def test_mac_command_removes_the_file_when_interrupted(tmp_path: Path, shell: str, curl_body: str) -> None:
-    res, tmp_dir = _run_mac_command(tmp_path, shell, curl_body)
+def test_mac_command_removes_the_file_when_interrupted(tmp_path: Path, shell: str, curl_body: str, form: str) -> None:
+    res, tmp_dir = _run_mac_command(tmp_path, shell, curl_body, form=form)
     assert res.returncode != 0
     assert sorted(p.name for p in tmp_dir.iterdir()) == ["argparse.py", "openix_pair.py"]
 
 
 @pytest.mark.parametrize("shell", _POSIX_SHELLS)
-def test_mac_command_runs_nothing_and_leaves_nothing_when_the_download_fails(tmp_path: Path, shell: str) -> None:
-    res, tmp_dir = _run_mac_command(tmp_path, shell, "echo 'print(\"PARTIAL\")' > \"$4\"; exit 22")
+def test_mac_command_runs_nothing_and_leaves_nothing_when_the_download_fails(
+    tmp_path: Path, shell: str, form: str
+) -> None:
+    res, tmp_dir = _run_mac_command(tmp_path, shell, "echo 'print(\"PARTIAL\")' > \"$4\"; exit 22", form=form)
     assert res.stdout == ""
     assert sorted(p.name for p in tmp_dir.iterdir()) == ["argparse.py", "openix_pair.py"]
     assert (tmp_dir / "openix_pair.py").read_text(encoding="utf-8") == "print('PRE-CREATED FILE')\n"
@@ -903,11 +1005,21 @@ _WINDOWS_SHELLS = [
 
 
 def _run_windows_command(
-    tmp_path: Path, shell: str, helper: str | None, *, before: str = "", after: str = "", guid: str | None = None
+    tmp_path: Path,
+    shell: str,
+    helper: str | None,
+    *,
+    before: str = "",
+    after: str = "",
+    guid: str | None = None,
+    form: str | None = None,
+    env: dict[str, str] | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
     """Run the Windows one-liner in a real PowerShell against a local server; returns the result and its TEMP.
 
     `helper` is the script the server hands out (None: it answers 500). `guid` pins the random part.
+    `form` "pinned" renders the command with the digest of `helper`; None or "unpinned" calls
+    `pair_commands` without digests. `env` adds to the child's environment.
     """
     tmp_dir = tmp_path / "tmp dir"
     tmp_dir.mkdir()
@@ -930,14 +1042,19 @@ def _run_windows_command(
     with HTTPServer(("127.0.0.1", 0), Handler) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            _mac, win = pair_commands(f"http://127.0.0.1:{server.server_port}")
+            base = f"http://127.0.0.1:{server.server_port}"
+            if form == "pinned":
+                ps1 = hashlib.sha384(helper.encode("ascii")).hexdigest() if helper is not None else "0" * 96
+                _mac, win = pair_commands(base, None, HelperDigests(py="", ps1=ps1))
+            else:
+                _mac, win = pair_commands(base)
             if guid is not None:
                 assert win.count("[guid]::NewGuid()") == 1
                 win = win.replace("[guid]::NewGuid()", f"'{guid}'")
             res = subprocess.run(
                 [shell, "-NoProfile", "-Command", f"{before}{win}{after}"], input="typed\n",
                 capture_output=True, text=True, timeout=90,
-                env={**os.environ, "TEMP": str(tmp_dir), "TMP": str(tmp_dir)},
+                env={**os.environ, "TEMP": str(tmp_dir), "TMP": str(tmp_dir), **(env or {})},
             )
         finally:
             server.shutdown()
@@ -950,10 +1067,12 @@ def _windows_temp_files(tmp_dir: Path) -> list[str]:
 
 
 @pytest.mark.parametrize("shell", _WINDOWS_SHELLS)
-def test_windows_command_runs_the_helper_from_a_unique_file_and_removes_it(tmp_path: Path, shell: str) -> None:
+def test_windows_command_runs_the_helper_from_a_unique_file_and_removes_it(
+    tmp_path: Path, shell: str, form: str
+) -> None:
     helper = "Write-Output $PSCommandPath; Write-Output ('got ' + [Console]::In.ReadLine())"
     res, tmp_dir = _run_windows_command(
-        tmp_path, shell, helper, before="$f='mine'; ", after='; "f=$f eap=$ErrorActionPreference"')
+        tmp_path, shell, helper, before="$f='mine'; ", after='; "f=$f eap=$ErrorActionPreference"', form=form)
     assert res.returncode == 0, res.stdout + res.stderr
     path, typed, session = res.stdout.splitlines()
     assert Path(path).parent == tmp_dir
@@ -965,23 +1084,29 @@ def test_windows_command_runs_the_helper_from_a_unique_file_and_removes_it(tmp_p
 
 
 @pytest.mark.parametrize("shell", _WINDOWS_SHELLS)
-def test_windows_command_keeps_the_status_of_a_failed_helper_and_removes_the_file(tmp_path: Path, shell: str) -> None:
-    res, tmp_dir = _run_windows_command(tmp_path, shell, "exit 3", after='; "$? $LASTEXITCODE"')
+def test_windows_command_keeps_the_status_of_a_failed_helper_and_removes_the_file(
+    tmp_path: Path, shell: str, form: str
+) -> None:
+    res, tmp_dir = _run_windows_command(tmp_path, shell, "exit 3", after='; "$? $LASTEXITCODE"', form=form)
     assert res.stdout == "False 3\n", res.stdout + res.stderr
     assert _windows_temp_files(tmp_dir) == ["openix_pair.ps1"]
 
 
 @pytest.mark.parametrize("shell", _WINDOWS_SHELLS)
-def test_windows_command_runs_nothing_and_leaves_nothing_when_the_download_fails(tmp_path: Path, shell: str) -> None:
-    res, tmp_dir = _run_windows_command(tmp_path, shell, None)
+def test_windows_command_runs_nothing_and_leaves_nothing_when_the_download_fails(
+    tmp_path: Path, shell: str, form: str
+) -> None:
+    res, tmp_dir = _run_windows_command(tmp_path, shell, None, form=form)
     assert res.returncode != 0
     assert res.stdout == "" and res.stderr != ""
     assert _windows_temp_files(tmp_dir) == ["openix_pair.ps1"]
 
 
 @pytest.mark.parametrize("shell", _WINDOWS_SHELLS)
-def test_windows_command_neither_runs_nor_touches_a_file_that_already_has_its_name(tmp_path: Path, shell: str) -> None:
-    res, tmp_dir = _run_windows_command(tmp_path, shell, "Write-Output 'HELPER RAN'", guid="taken")
+def test_windows_command_neither_runs_nor_touches_a_file_that_already_has_its_name(
+    tmp_path: Path, shell: str, form: str
+) -> None:
+    res, tmp_dir = _run_windows_command(tmp_path, shell, "Write-Output 'HELPER RAN'", guid="taken", form=form)
     assert res.returncode != 0
     assert res.stdout == ""
     assert "PLANTED" in (tmp_dir / "openix_pair.taken.ps1").read_text(encoding="ascii")
@@ -1106,6 +1231,31 @@ def test_pair_page_shows_no_http_warning_when_reached_over_https() -> None:
     assert resp.status == 200
     assert 'id="http-warning"' not in resp.text
     assert "https://ha.local:8123/openix/pair.py" in resp.text
+
+
+def test_pair_page_over_http_shows_the_warning_and_not_the_https_note() -> None:
+    import asyncio
+
+    page = asyncio.run(OpenixPairPageView().get(_page_request(_fake_hub([], []), scheme="http"))).text
+    assert 'id="http-warning"' in page
+    assert 'id="https-note"' not in page
+
+
+def test_pair_page_over_https_notes_that_a_certificate_warning_was_the_only_check() -> None:
+    import asyncio
+
+    resp = asyncio.run(OpenixPairPageView().get(_page_request(_fake_hub([], []), scheme="https")))
+    page = resp.text
+    assert resp.status == 200
+    assert 'id="https-note"' in page and 'id="http-warning"' not in page
+    note = re.search(r'<div id="https-note"[^>]*>(.*?)</div>', page, re.S)
+    assert note is not None
+    # A self-signed certificate: the server cannot tell whether the browser trusted it, and the
+    # commands skip the check themselves, so the browser's warning was the only one.
+    text = note.group(1)
+    assert "warned" in text and "only check" in text and "do not check the certificate" in text
+    assert "network you trust" in text
+    assert "<script" not in note.group(0)
 
 
 @pytest.mark.parametrize(
