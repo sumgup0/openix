@@ -1,6 +1,7 @@
 {
   "domain": "openix",
   "name": "Openix",
+  "categories": ["climate.air_purifiers_humidifiers"],
   "codeowners": ["@nphil"],
   "config_flow": true,
   "dependencies": ["http", "lovelace"],
