@@ -13,7 +13,7 @@ permissions: {}
 
 jobs:
   ruff:
-    name: Ruff (report only)
+    name: Ruff
     runs-on: ubuntu-latest
     steps:
       - name: Checkout the repository
@@ -28,9 +28,8 @@ jobs:
       - name: Install ruff
         run: python3 -m pip install ruff==0.17.8
 
-      # Report only for now: the tree had 265 findings under ruff.toml on 2026-12-22
-      # and has never been formatted. Drop continue-on-error, and add a format check,
-      # once those are cleared.
       - name: Lint
-        continue-on-error: true
-        run: python3 -m ruff check custom_components/ relay/ tests/ tests_ha/ tools/
+        run: python3 -m ruff check .
+
+      - name: Check the formatting
+        run: python3 -m ruff format --check .
