@@ -624,6 +624,32 @@ def test_the_helper_reads_a_small_status_and_treats_a_huge_or_endless_one_as_unr
             server.server_close()
 
 
+def _slow_headers(handler: BaseHTTPRequestHandler) -> None:
+    # The status line, then a header that never ends, each byte well inside the per-read timeout.
+    # The body is never reached, so a deadline that is only checked between body reads misses it.
+    try:
+        handler.wfile.write(b"HTTP/1.1 200 OK\r\nX-Pad: ")
+        for _ in range(120):
+            handler.wfile.write(b"x")
+            handler.wfile.flush()
+            time.sleep(0.05)
+    except OSError:
+        pass
+
+
+def test_the_helper_gives_up_on_a_status_whose_headers_drip_in() -> None:
+    ns = _load_script_namespace()
+    ns["STATUS_DEADLINE_S"] = 1.0  # the real deadline, shortened so the test stays fast
+    server = _status_server(_slow_headers)
+    try:
+        started = time.monotonic()
+        assert ns["fetch_status"](f"http://127.0.0.1:{server.server_port}/openix/pair/status") is None
+        assert time.monotonic() - started < 3.0
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_command_helper_never_raises_or_hangs() -> None:
     ns = _load_script_namespace()
     assert ns["_cmd_output"](["definitely-not-a-real-command-xyz"]) == ""

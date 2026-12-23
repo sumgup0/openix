@@ -268,6 +268,7 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 import json
 import ssl
@@ -593,29 +594,41 @@ def detect_home_ssid():
         return ""
 
 
-def fetch_status(url):
-    """Read Home Assistant's non-secret pairing status. None if it cannot be reached."""
-    # The certificate is not checked here, so whoever answers is not vouched for: the timeout of
-    # urlopen counts per socket operation, so a body that drips in, or one without end, is cut
-    # off by size and by an overall deadline instead, like any other failure.
+def _read_status(url, deadline, result):
+    """The request itself; appends the status to `result` if it arrived whole and in time."""
     try:
-        deadline = time.monotonic() + STATUS_DEADLINE_S
         ctx = ssl._create_unverified_context() if url.lower().startswith("https") else None  # status only, nothing secret
         with urllib.request.urlopen(url, timeout=min(4.0, STATUS_DEADLINE_S), context=ctx) as resp:
             body = b""
             while len(body) <= STATUS_MAX_BYTES:
                 if time.monotonic() > deadline:
-                    return None
+                    return
                 chunk = resp.read1(STATUS_CHUNK_BYTES)
                 if not chunk:
                     break
                 body += chunk
             if len(body) > STATUS_MAX_BYTES:
-                return None
+                return
         data = json.loads(body.decode("utf-8"))
-        return data if isinstance(data, dict) else None
+        if isinstance(data, dict) and time.monotonic() <= deadline:
+            result.append(data)
     except Exception:
-        return None
+        pass
+
+
+def fetch_status(url):
+    """Read Home Assistant's non-secret pairing status. None if it cannot be reached."""
+    # The certificate is not checked here, so whoever answers is not vouched for. The timeout of
+    # urlopen counts per socket operation, so headers or a body that drip in could hold it for as
+    # long as the sender likes. The request therefore runs in its own thread, and this one waits
+    # for it only until the deadline: connecting, the headers and the body are all inside it. The
+    # size is capped as well. A thread left behind is a daemon and ends with its next socket error.
+    deadline = time.monotonic() + STATUS_DEADLINE_S
+    result = []
+    worker = threading.Thread(target=_read_status, args=(url, deadline, result), daemon=True)
+    worker.start()
+    worker.join(STATUS_DEADLINE_S)
+    return result[0] if result and not worker.is_alive() else None
 
 
 def printable(text):
