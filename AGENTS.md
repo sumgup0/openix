@@ -37,7 +37,7 @@ node --check tools/lan/broker.mjs
 
 ## Quality Bar
 
-Home Assistant's [Integration Quality Scale](https://developers.home-assistant.io/docs/core/integration-quality-scale/) is the reference (the scale itself is only awarded to core integrations). `custom_components/openix/quality_scale.yaml` records every rule as done or exempt with the reason; keep it true when behaviour changes. In practice: actions and every raised error are translated (`exceptions` in `strings.json`), every form field has a `data_description`, new entities get a translation key and an icon in `icons.json`, problems the user must act on become repair issues that clear themselves, and combined test coverage of both suites stays at 95 % or more (lowest today: `provisioning.py`, `switch.py`, `hub.py`).
+Home Assistant's [Integration Quality Scale](https://developers.home-assistant.io/docs/core/integration-quality-scale/) is the reference (the scale itself is only awarded to core integrations). `custom_components/openix/quality_scale.yaml` records every rule as done or exempt with the reason; keep it true when behaviour changes. In practice: actions and every raised error are translated (`exceptions` in `strings.json`), every form field has a `data_description`, new entities get a translation key and an icon in `icons.json`, problems the user must act on become repair issues that clear themselves, and combined test coverage of both suites stays above 95 % in every module and at 100 % for `config_flow.py` (CI checks each module, not only the total).
 
 ## Release
 

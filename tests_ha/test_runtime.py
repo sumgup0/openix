@@ -99,6 +99,38 @@ async def test_renewal_outage_logs_one_warning_and_one_recovery_and_keeps_retryi
     assert hub.last_renewal_error is None
 
 
+async def test_a_broker_that_went_down_is_started_again_once_its_port_is_free(
+    hass: HomeAssistant, hub, ports, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def _nothing_due(self, *_a, **_kw):
+        return False
+
+    monkeypatch.setattr(OpenixCertStore, "async_renew_if_needed", _nothing_due)
+    monkeypatch.setattr(hub_module, "CERT_CHECK_INTERVAL_S", 0.05)
+    monkeypatch.setattr(hub_module, "BROKER_RESTART_RETRY_S", 0.05)
+    await hub.mqtt_server.async_stop()
+    blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    blocker.bind(("0.0.0.0", ports[0]))
+    blocker.listen(1)
+    try:
+        hub._renewal_task.cancel()
+        await asyncio.gather(hub._renewal_task, return_exceptions=True)
+        hub._renewal_task = asyncio.create_task(hub._renewal_loop())
+        await wait_for(lambda: hub.broker_error is not None, message="failed restart")
+        down_since = hub._broker_down_since
+        await asyncio.sleep(0.2)  # several more failed attempts
+        assert hub._broker_down_since == down_since, "the outage is timed from its start"
+        assert not hub.mqtt_server.is_running
+    finally:
+        blocker.close()
+
+    await wait_for(lambda: hub.mqtt_server.is_running, message="broker back")
+    await wait_for(lambda: hub.broker_error is None, message="outage cleared")
+    failures = [r for r in caplog.records if r.levelno == logging.WARNING and "check failed" in r.getMessage()]
+    assert len(failures) == 1
+
+
 async def test_dns_check_probes_the_network_off_the_event_loop(
     hass: HomeAssistant, socket_enabled, monkeypatch: pytest.MonkeyPatch
 ) -> None:

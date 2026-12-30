@@ -341,3 +341,15 @@ async def test_naming_without_a_running_integration_or_a_purifier_stops_the_wiza
     flow._device_id = "aabbccddeeff_new"
     result = await flow.async_step_name_purifier()
     assert result["type"] is FlowResultType.ABORT and result["reason"] == "hub_not_running"
+
+
+@pytest.mark.parametrize("step", ["pair_again", "pair_again_done"])
+async def test_pairing_again_without_a_running_integration_stops_the_wizard(
+    hass: HomeAssistant, ports, step: str
+) -> None:
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=DOMAIN, data={CONF_MQTT_PORT: ports[0]})
+    entry.add_to_hass(hass)
+    flow = _bare_flow(hass, entry)
+    flow._device_id = "aabbccddeeff_old"
+    result = await getattr(flow, f"async_step_{step}")()
+    assert result["type"] is FlowResultType.ABORT and result["reason"] == "hub_not_running"

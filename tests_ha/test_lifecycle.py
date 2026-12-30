@@ -13,6 +13,7 @@ from homeassistant.helpers import device_registry as dr
 
 from custom_components.openix import async_remove_config_entry_device
 from custom_components.openix.const import STATE_STORAGE_KEY
+from custom_components.openix.mqtt_server import OpenixCommandError
 from custom_components.openix.runtime import get_loaded_hub
 
 from conftest import async_setup_openix
@@ -156,6 +157,63 @@ async def test_power_outage_restore_does_nothing_when_switched_off(
     await asyncio.sleep(1.8)
     assert purifier.received == []
     assert _state(hass, fan_id) == "off"
+
+
+async def test_a_restore_that_the_purifier_does_not_confirm_is_logged_and_leaves_it_connected(
+    hass: HomeAssistant, hub, online, entities, monkeypatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    purifier: FakePurifier = await online(A02="1", A03="02", A04="03")
+
+    async def _not_confirmed(_device_id: str, _snapshot) -> None:
+        raise OpenixCommandError("not_confirmed", "no answer to A02")
+
+    monkeypatch.setattr(hub.mqtt_server, "async_restore_snapshot", _not_confirmed)
+    await _power_cut_and_reconnect(purifier)
+    await wait_for(lambda: "Could not restore" in caplog.text, timeout_s=4.0, message="warning")
+    assert "no answer to A02" in caplog.text
+    assert _state(hass, entities.id("binary_sensor", "connected")) == "on"
+    assert _state(hass, entities.id("fan", "fan")) == "off"
+
+
+async def test_unloading_cancels_a_restore_that_has_not_started_yet(
+    hass: HomeAssistant, config_entry, hub, online
+) -> None:
+    purifier: FakePurifier = await online(A02="1", A03="02", A04="03")
+    await _power_cut_and_reconnect(purifier)
+    await wait_for(lambda: hub._recovery_tasks, message="restore scheduled")
+    (restore,) = hub._recovery_tasks
+
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+    assert restore.cancelled()
+    assert purifier.received == []
+
+
+async def test_a_damaged_saved_entry_does_not_cost_the_other_purifiers_theirs(
+    hass: HomeAssistant, hass_storage: dict, config_entry
+) -> None:
+    hass_storage[STATE_STORAGE_KEY] = {
+        "version": 1,
+        "minor_version": 1,
+        "key": STATE_STORAGE_KEY,
+        "data": {"devices": {"damaged": "not a record", DEVICE_ID: {"state": {}, "mac_hint": "847207AABBCC"}}},
+    }
+    hub = await async_setup_openix(hass, config_entry)
+    assert set(hub.devices) == {DEVICE_ID}
+
+
+async def test_a_setting_still_works_when_it_cannot_be_saved(
+    hass: HomeAssistant, hub, online, entities, monkeypatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    await online(A02="1", A03="02", A04="03")
+    restore_id = entities.id("switch", "restore_after_power_loss")
+
+    async def _disk_full(_data: dict) -> None:
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(hub._state_store, "async_save", _disk_full)
+    await hass.services.async_call("switch", "turn_off", {"entity_id": restore_id}, blocking=True)
+    assert _state(hass, restore_id) == "off"
+    assert "No space left on device" in caplog.text
 
 
 async def test_a_deleted_purifier_returns_only_when_paired_again(

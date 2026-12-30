@@ -620,6 +620,22 @@ async def test_a_refused_purifier_that_cannot_be_re_paired_is_not_offered_re_pai
     options.async_abort(flow_id)
 
 
+async def test_the_cannot_be_re_paired_screen_is_shown_again_when_the_dialog_is_reopened(
+    hass: HomeAssistant, hub, wizard, options, next_unit
+) -> None:
+    hub.seed_device(f"{NEXT_MAC}_old", mac_hint=NEXT_MAC)
+    flow_id, _result = await wizard()
+    await _ask_and_be_refused(next_unit, hub)
+    shown = await _advance(hass, flow_id)
+    assert shown["step_id"] == "paired_purifier_cannot_pair_again"
+
+    again = await options.async_configure(flow_id)
+    assert again["type"] is FlowResultType.MENU
+    for part in ("step_id", "menu_options", "description_placeholders"):
+        assert again[part] == shown[part]
+    options.async_abort(flow_id)
+
+
 # --- what one pairing window leaves behind for the next --------------------------------------
 
 

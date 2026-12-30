@@ -38,6 +38,7 @@ from openix.provisioning import (  # noqa: E402
     OpenixPairStatusView,
     mac_tail,
     helper_digests,
+    is_safe_host,
     pair_commands,
     render_pair_ps1,
     render_pair_script,
@@ -1324,6 +1325,12 @@ def test_pair_page_accepts_ordinary_host_headers(host: str) -> None:
     resp = asyncio.run(OpenixPairPageView().get(_page_request(_fake_hub([], []), host=host)))
     assert resp.status == 200
     assert f"http://{host}/openix/pair.py" in resp.text
+
+
+def test_brackets_in_a_host_header_must_hold_a_real_ipv6_address() -> None:
+    assert is_safe_host("[2001:db8::10]:8123")
+    assert not is_safe_host("[2001:db8:::10]:8123")
+    assert not is_safe_host("[1.2.3.4]")
 
 
 def test_pair_commands_single_quote_the_url_for_the_shell() -> None:
